@@ -12,9 +12,19 @@ with app.setup:
     import altair as alt
 
 
+    print(DATABASE_URL)
+
+
 @app.cell
 def connect_to_sqlite_database():
-    DATABASE_URL = "sqlite:///data/soxspipe.db"
+    data_file = mo.notebook_dir() / "data" / "soxspipe.db"
+    # Use the directory to read a file
+    if data_file.exists():
+        pass
+    else:
+        print(f"No data file found. {data_file}")
+
+    DATABASE_URL = f"sqlite:///{data_file}"
     engine = sqlalchemy.create_engine(DATABASE_URL)
     return (engine,)
 
