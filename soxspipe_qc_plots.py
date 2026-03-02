@@ -14,7 +14,14 @@ with app.setup:
 
 @app.cell
 def connect_to_sqlite_database():
-    DATABASE_URL = "sqlite:///data/soxspipe.db"
+    data_file = mo.notebook_dir() / "data" / "soxspipe.db"
+    # Use the directory to read a file
+    if data_file.exists():
+        pass
+    else:
+        print(f"No data file found. {data_file}")
+
+    DATABASE_URL = f"sqlite:///{data_file}"
     engine = sqlalchemy.create_engine(DATABASE_URL)
     return (engine,)
 
@@ -39,119 +46,119 @@ def _():
 def _(engine):
     qcDF = mo.sql(
         f"""
-        select `eso seq arm`, `qc_name`, `qc_value`, `qc_order`,  `qc_unit`,`soxspipe_recipe`, `mjd-obs` from quality_control_plus;
+        select `eso seq arm`, `qc_name`, `qc_value`, `qc_order`,  `qc_unit`,`soxspipe_recipe`, `mjd-obs`, `qc_flag`, `status`, `qc_comment` from quality_control_plus;
         """,
+        output=False,
         engine=engine
     )
     return (qcDF,)
 
 
 @app.cell
-def _(column, plot_time_series, qcDF, tab_content):
-    # GET UNIQUE VALUES IN COLUMN
+def _(qcDF):
+    # RENAME ALL COLUMNS
+    qcDF.rename(columns={"status": "product status"}, inplace=True)
+
+    # BUILD ALL THE DATAFRAMES NEEDED FOR THE PLOTS
     uniqueArms = qcDF["eso seq arm"].unique()
-    armTab = {a: mo.md("None").center() for a in uniqueArms}
-
-    for arm in uniqueArms:
-        # ARM DATAFRAME
-        armDF = qcDF[qcDF["eso seq arm"] == arm]
-        # GET UNIQUE RECIPES IN COLUMN
-        recipes = armDF["soxspipe_recipe"].unique()
-        recipesTab = {r: mo.md("None").center() for r in recipes}
-
-        for recipe in recipes:
-            recipeDF = armDF[armDF["soxspipe_recipe"] == recipe]
-            globalQCs = recipeDF[recipeDF["qc_order"] == "-1"]
-            orderQCs = recipeDF[recipeDF["qc_order"] != "-1"]
-            column1 = column(globalQCs)
-            timeSeriesCharts = [
-                plot_time_series(globalQCs[globalQCs["qc_name"] == qcName])
-                for qcName in globalQCs["qc_name"].unique()
-            ]
-            # table = mo.vstack([timeSeriesCharts[0],mo.ui.table(timeSeriesCharts[0].value.head())])
-            column2 = column(globalQCs)
-            column3 = column(globalQCs)
-            tabContent = mo.hstack(
-                [column1, column2, column3],
-                align="center",
-                justify="center",
-                gap=2,
-            )
-            globalQCContent = tab_content(globalQCs)
-            orderQCContent = tab_content(orderQCs)
-
-            globalOrdersTab = {
-                "global": tabContent,
-                "orders": mo.vstack(orderQCContent),
-            }
-            globalOrdersTab = mo.md(f"{mo.ui.tabs(globalOrdersTab)}")
-            recipesTab[recipe] = globalOrdersTab
-        recipesTab = mo.ui.tabs(recipesTab)
-
-        armTab[arm] = recipesTab
-    armTab = mo.ui.tabs(armTab)
-    return armTab, timeSeriesCharts
+    # ARM DATAFRAMES
+    armDFs = {arm: qcDF[qcDF["eso seq arm"] == arm] for arm in uniqueArms}
+    # RECIPE DATAFRAMES
+    arm_recipe_dfs = {
+        arm: {
+            recipe: armDFs[arm][armDFs[arm]["soxspipe_recipe"] == recipe]
+            for recipe in armDFs[arm]["soxspipe_recipe"].unique()
+        }
+        for arm in uniqueArms
+    }
+    return arm_recipe_dfs, uniqueArms
 
 
 @app.cell
-def _(tabulate):
-    def plot_time_series(df):
-        qcName = df["qc_name"].iloc[0]
-        unit = df["qc_unit"].iloc[0]
-        print(unit)
-        df["qc_value"] = df["qc_value"].astype(float)
-        if unit in ["lines"]:
-            df["qc_value"] = df["qc_value"].astype(int)
+def _(arm_recipe_dfs, uniqueArms):
+    # GLOBAL AND ORDER DATAFRAMES
+    arm_recipe_global_dfs = {
+        arm: {
+            recipe: arm_recipe_dfs[arm][recipe][
+                arm_recipe_dfs[arm][recipe]["qc_order"] == "-1"
+            ]
+            for recipe in arm_recipe_dfs[arm]
+        }
+        for arm in uniqueArms
+    }
+
+    arm_recipe_order_dfs = {
+        arm: {
+            recipe: arm_recipe_dfs[arm][recipe][
+                arm_recipe_dfs[arm][recipe]["qc_order"] != "-1"
+            ]
+            for recipe in arm_recipe_dfs[arm]
+        }
+        for arm in uniqueArms
+    }
+    return arm_recipe_global_dfs, arm_recipe_order_dfs
 
 
-        print(tabulate(df, headers="keys", tablefmt="psql"))
+@app.cell
+def _(arm_recipe_global_dfs, arm_recipe_order_dfs, uniqueArms):
+    # SPLIT BY QC_NAME
+    arm_recipe_global_qc_dfs = {
+        arm: {
+            recipe: {
+                qc_name: arm_recipe_global_dfs[arm][recipe][
+                    arm_recipe_global_dfs[arm][recipe]["qc_name"] == qc_name
+                ]
+                for qc_name in arm_recipe_global_dfs[arm][recipe][
+                    "qc_name"
+                ].unique()
+            }
+            for recipe in arm_recipe_global_dfs[arm]
+        }
+        for arm in uniqueArms
+    }
 
-        # chart = (
-        #     alt.Chart(df)
-        #     .mark_point()
-        #     .encode(
-        #         alt.X(
-        #             "mjd-obs:Q",
-        #             axis=alt.Axis(
-        #                 title="MJD",
-        #                 format="d",
-        #                 titleFontSize=16,
-        #                 labelFontSize=14,
-        #                 titlePadding=10,
-        #             ),
-        #         ).scale(zero=False),
-        #         alt.Y(
-        #             "qc_value:Q",
-        #             axis=alt.Axis(
-        #                 title=qcName,
-        #                 titleFontSize=16,
-        #                 labelFontSize=14,
-        #                 titlePadding=10,
-        #             ),
-        #         ).scale(zero=False),
-        #     )
-        #     .properties(height=300, width=600)
-        # )
-        chart = (
-            alt.Chart(df)
-            .mark_point()
-            .encode(
-                x="mjd-obs:Q",  # Encoding along the x-axis
-                y="qc_value:Q",  # Encoding along the y-axis
-            )
-        )
+    arm_recipe_order_qc_dfs = {
+        arm: {
+            recipe: {
+                qc_name: arm_recipe_order_dfs[arm][recipe][
+                    arm_recipe_order_dfs[arm][recipe]["qc_name"] == qc_name
+                ]
+                for qc_name in arm_recipe_order_dfs[arm][recipe][
+                    "qc_name"
+                ].unique()
+            }
+            for recipe in arm_recipe_order_dfs[arm]
+        }
+        for arm in uniqueArms
+    }
 
-        return mo.ui.altair_chart(chart)
+    # TO USE THESE LATER, YOU CAN ACCESS THEM LIKE THIS:
+    # for arm, armDF in arm_recipe_global_qc_dfs.items():
+    #     print(arm)
+    #     for recipe, recipeDF in armDF.items():
+    #         print("\t",recipe)
+    #         for qcName, qcNameDF in recipeDF.items():
+    #             print(f"\t\tQC Name: {qcName}, DataFrame shape: {qcNameDF.shape}")
 
-    return (plot_time_series,)
+    # for arm, armDF in arm_recipe_order_qc_dfs.items():
+    #     print(arm)
+    #     for recipe, recipeDF in armDF.items():
+    #         print("\t",recipe)
+    #         for qcName, qcNameDF in recipeDF.items():
+    #             print(f"\t\tQC Name: {qcName}, DataFrame shape: {qcNameDF.shape}")
+    return arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs
 
 
 @app.function
-def plot_scatter(df):
+# TIME SERIES CHARTS
+def time_series_chart(df, median=None, std=None):
     qcName = df["qc_name"].iloc[0]
+    unit = df["qc_unit"].iloc[0]
+    df["qc_value"] = pd.to_numeric(df["qc_value"])
+
     chart = (
         alt.Chart(df)
-        .mark_point()
+        .mark_point(clip=False)
         .encode(
             alt.X(
                 "mjd-obs:Q",
@@ -171,146 +178,282 @@ def plot_scatter(df):
                     labelFontSize=14,
                     titlePadding=10,
                 ),
-            ).scale(zero=False),
+            ).scale(domain=(median - 3 * std, median + 3 * std), clamp=True),
+            color=alt.Color('product status:N', scale=alt.Scale(scheme='set1'))
         )
-        .properties(height=300, width=600)
     )
     return mo.ui.altair_chart(chart)
 
 
 @app.cell
-def _(qc_module_content):
-    def tab_content(df):
-        content = []
-        for qc in df["qc_name"].unique():
-            table, moduleContent = qc_module_content(df[df["qc_name"] == qc])
-            content.append(moduleContent)
-        return content
-
-    return (tab_content,)
+def scatter_chart():
+    # SCATTER CHARTS
+    from sqlalchemy.sql.operators import op
 
 
-@app.cell
-def _(plot_time_series):
-    def qc_module_content(df):
-        qcName = df["qc_name"].iloc[0]
-        chart = plot_time_series(df)
-        return chart, mo.md(f"""
-    ## {qcName}
+    def scatter_chart(df, median=None, std=None, minn=None, maxx=None):
+        opposites = {"STRUCTX": "STRUCTY"}
 
-    {chart}
+        qcName = df["qc_name"].iloc[0].upper()
+        # if qcName in opposites.keys():
+        #     antiQcName = opposites[qcName]
+        # elif qcName in opposites.values():
+        #     antiQcName = next(
+        #         key for key, value in opposites.items() if value == qcName
+        #     )
+        # else:
+        #     antiQcName = "mjd-obs"
+        antiQcName = "mjd-obs"
 
-    """)
+        if antiQcName == "mjd-obs":
+            label = "MJD"
+        else:
+            label = antiQcName
 
-    return (qc_module_content,)
+        unit = df["qc_unit"].iloc[0]
 
+        if median - 3 * std < minn-0.5*std:
+            ymin = minn-0.5*std
+        else:
+            ymin = median - 3 * std
 
-@app.cell
-def _(armTab, timeSeriesCharts):
-    this = mo.hstack(
-        [
-            mo.center(
-                mo.md(f"""
-    {armTab}
-    """)
+        if median + 3 * std < maxx+0.5*std:
+            ymax = maxx+0.5*std
+        else:
+            ymax = median + 3 * std
+
+        chart = (
+            alt.Chart(df)
+            .mark_point(clip=True)
+            .encode(
+                alt.X(
+                    f"{antiQcName}:Q",
+                    axis=alt.Axis(
+                        title=f"{label}",
+                        format="d",
+                        titleFontSize=16,
+                        labelFontSize=14,
+                        titlePadding=10,
+                    ),
+                ).scale(zero=False),
+                alt.Y(
+                    "qc_value:Q",
+                    axis=alt.Axis(
+                        title=qcName,
+                        titleFontSize=16,
+                        labelFontSize=14,
+                        titlePadding=10,
+                    ),
+                ).scale(domain=(ymin, ymax), clamp=True),
+                color=alt.Color('product status:N', scale=alt.Scale(scheme='set1'))
             )
-        ],
-        align="center",
-        gap=2,
+        )
+        return mo.ui.altair_chart(chart)
+
+    return (scatter_chart,)
+
+
+@app.cell
+def _(arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs, scatter_chart):
+    def generate_all_time_series_charts(globalDFDict, orderDFDict):
+        globalPages = {}
+        orderPages = {}
+        def build_pages(dfDict, pages, suffix):
+            for arm, armDF in dfDict.items():
+                if arm not in pages:
+                    pages[arm] = {}
+                for recipe, recipeDF in armDF.items():
+                    if recipe not in pages[arm]:
+                        pages[arm][recipe] = (
+                            f'mo.ui.text("No {suffix.replace("_ts_chart", "").strip("_")} QC data available for this recipe.")'
+                        )
+                    page = []
+                    for qcName, qcNameDF in recipeDF.items():
+                        qcComment = qcNameDF["qc_comment"].iloc[0] if "qc_comment" in qcNameDF.columns else ""
+                        qcNameDF["qc_value"] = pd.to_numeric(qcNameDF["qc_value"])
+                        qcNameDF = qcNameDF.round(2)
+                        name = (
+                            f"{arm}_{recipe}_{qcName}_{suffix}".lower()
+                            .replace(" ", "_")
+                            .replace("-", "_")
+                        )
+                        qcNameDF_stats = (
+                            qcNameDF.groupby("product status")["qc_value"]
+                            .agg(
+                                [
+                                    "median",
+                                    ("mad_std", lambda x: np.median(np.abs(x - np.median(x)))),
+                                    "mean",
+                                    "std",
+                                    "min",
+                                    "max",
+                                ]
+                            )
+                            .reset_index()
+                            .round(2)
+                        )
+                        median = (
+                            qcNameDF_stats.loc[qcNameDF_stats["product status"] == "pass", "median"].values[0]
+                            if "pass" in qcNameDF_stats["product status"].values
+                            else None
+                        )
+                        std = (
+                            qcNameDF_stats.loc[qcNameDF_stats["product status"] == "pass", "std"].values[0]
+                            if "pass" in qcNameDF_stats["product status"].values
+                            else None
+                        )
+                        minn = (
+                            qcNameDF_stats.loc[qcNameDF_stats["product status"] == "pass", "min"].values[0]
+                            if "pass" in qcNameDF_stats["product status"].values
+                            else None
+                        )
+                        maxx = (
+                            qcNameDF_stats.loc[qcNameDF_stats["product status"] == "pass", "max"].values[0]
+                            if "pass" in qcNameDF_stats["product status"].values
+                            else None
+                        )
+                        globals()[name] = scatter_chart(qcNameDF, median=median, std=std, minn=minn, maxx=maxx)
+                        globals()[name + "_stats"] = qcNameDF_stats
+                        title = f"""mo.vstack([mo.md(
+    '''
+    /// details | {qcName}
+        type: info
+
+        {qcComment}
+    ///
+    ''')], align='stretch')"""
+                        text = f"mo.vstack([{title},globals()['{name}'],mo.ui.table({name}_stats),mo.ui.table({name}.value)], align='stretch')"
+                        page.append(text)
+                    if len(page) > 0:
+                        pages[arm][recipe] = "mo.vstack([" + ",".join(page) + "])"
+
+        # Initialise globalPages and orderPages with default messages
+        for arm, armDF in globalDFDict.items():
+            globalPages[arm] = {}
+            orderPages[arm] = {}
+            for recipe in armDF:
+                globalPages[arm][recipe] = 'mo.ui.text("No global QC data available for this recipe.")'
+                orderPages[arm][recipe] = 'mo.ui.text("No order QC data available for this recipe.")'
+
+        build_pages(globalDFDict, globalPages, suffix="global_ts_chart")
+        build_pages(orderDFDict, orderPages, suffix="order_ts_chart")
+
+        armTab = {}
+        for arm, armContent in globalPages.items():
+            recipeTab = {}
+            for recipe, globalContent in armContent.items():
+                orderContent = orderPages[arm][recipe]
+                globalOrderTab = f"mo.ui.tabs({{'GLOBAL QCs': {globalContent}, 'ORDER QCs': {orderContent}}}, lazy=False)"
+                recipeTab[recipe] = globalOrderTab
+            recipeTab = (
+                f"mo.ui.tabs({{"
+                + ",".join(
+                    [
+                        f"'{recipe}': {content}"
+                        for recipe, content in recipeTab.items()
+                    ]
+                )
+                + "}, lazy=False)"
+            )
+            armTab[arm] = recipeTab
+        armTab = (
+            f"mo.ui.tabs({{"
+            + ",".join([f"'{arm}': {content}" for arm, content in armTab.items()])
+            + "}, lazy=False)"
+        )
+
+        return f"mo.hstack([mo.vstack([{armTab}], align='stretch')], justify='center')"
+
+
+    content = generate_all_time_series_charts(
+        globalDFDict=arm_recipe_global_qc_dfs, orderDFDict=arm_recipe_order_qc_dfs
     )
 
-    mo.vstack(
-        [this, mo.md("-----------------------------")],
-        align="center",
-        gap=1,
-    )
+    mo.ui.text_area(content)
+    return
 
-    table = mo.vstack(
-        [timeSeriesCharts[1], mo.ui.table(timeSeriesCharts[1].value)]
-    )
+
+@app.cell
+def _(
+    vis_soxs_mbias_badpix_frac_global_ts_chart,
+    vis_soxs_mbias_badpix_frac_global_ts_chart_stats,
+    vis_soxs_mbias_badpix_num_global_ts_chart,
+    vis_soxs_mbias_badpix_num_global_ts_chart_stats,
+    vis_soxs_mbias_fpn_fracmax_global_ts_chart,
+    vis_soxs_mbias_fpn_fracmax_global_ts_chart_stats,
+    vis_soxs_mbias_master_ron_global_ts_chart,
+    vis_soxs_mbias_master_ron_global_ts_chart_stats,
+    vis_soxs_mbias_mbias_median_global_ts_chart,
+    vis_soxs_mbias_mbias_median_global_ts_chart_stats,
+    vis_soxs_mbias_raw_ron_global_ts_chart,
+    vis_soxs_mbias_raw_ron_global_ts_chart_stats,
+    vis_soxs_mbias_structx_global_ts_chart,
+    vis_soxs_mbias_structx_global_ts_chart_stats,
+    vis_soxs_mbias_structy_global_ts_chart,
+    vis_soxs_mbias_structy_global_ts_chart_stats,
+):
+    mo.hstack([mo.vstack([mo.ui.tabs({'VIS': mo.ui.tabs({'soxs-mbias': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | BADPIX FRAC
+        type: info
+
+        Fraction of bad pixels
+    ///
+    ''')], align='stretch'),globals()['vis_soxs_mbias_badpix_frac_global_ts_chart'],mo.ui.table(vis_soxs_mbias_badpix_frac_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_badpix_frac_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | BADPIX NUM
+        type: info
+
+        Number of bad pixels
+    ///
+    ''')], align='stretch'),globals()['vis_soxs_mbias_badpix_num_global_ts_chart'],mo.ui.table(vis_soxs_mbias_badpix_num_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_badpix_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | FPN FRACMAX
+        type: info
+
+        Max periodic pattern noise ratio in raw bias frames
+    ///
+    ''')], align='stretch'),globals()['vis_soxs_mbias_fpn_fracmax_global_ts_chart'],mo.ui.table(vis_soxs_mbias_fpn_fracmax_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_fpn_fracmax_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | MASTER RON
+        type: info
+
+        [e-] Combined RON in MBIAS
+    ///
+    ''')], align='stretch'),globals()['vis_soxs_mbias_master_ron_global_ts_chart'],mo.ui.table(vis_soxs_mbias_master_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_master_ron_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | MBIAS MEDIAN
+        type: info
+
+        [e-] Median flux level of master bias
+    ///
+    ''')], align='stretch'),globals()['vis_soxs_mbias_mbias_median_global_ts_chart'],mo.ui.table(vis_soxs_mbias_mbias_median_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_mbias_median_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | RAW RON
+        type: info
+
+        [e-] RON in single BIAS
+    ///
+    ''')], align='stretch'),globals()['vis_soxs_mbias_raw_ron_global_ts_chart'],mo.ui.table(vis_soxs_mbias_raw_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_raw_ron_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | STRUCTX
+        type: info
+
+        Slope of BIAS in X direction
+    ///
+    ''')], align='stretch'),globals()['vis_soxs_mbias_structx_global_ts_chart'],mo.ui.table(vis_soxs_mbias_structx_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_structx_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | STRUCTY
+        type: info
+
+        Slope of BIAS in Y direction
+    ///
+    ''')], align='stretch'),globals()['vis_soxs_mbias_structy_global_ts_chart'],mo.ui.table(vis_soxs_mbias_structy_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_structy_global_ts_chart.value)], align='stretch')]), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False)}, lazy=False)}, lazy=False)], align='stretch')], justify='center')
     return
 
 
 @app.cell
 def _():
-    def grid_box(side=800, name="name"):
-        return mo.Html(
-            f"<div style='min-width: {side}px; min-height: {side}px; text-align: center; border-width: 1px; align-items: center; display: flex; justify-content: center;'>{name}</div>"
-        )
-
-
-    def column(df):
-        boxes = [grid_box(name=name) for name in df["qc_name"].unique()]
-        column = mo.vstack(
-            boxes,
-            align="center",
-            justify="center",
-            gap=2,
-        )
-        return column
-
-    return (column,)
-
-
-@app.cell
-def _():
-    justify = mo.ui.dropdown(
-        ["start", "center", "end", "space-between", "space-around"],
-        value="space-between",
-        label="justify",
-    )
-    align = mo.ui.dropdown(
-        ["start", "center", "end", "stretch"], value="center", label="align"
-    )
-    gap = mo.ui.number(start=0, step=0.25, stop=2, value=0.25, label="gap")
-    wrap = mo.ui.checkbox(label="wrap")
-    return
-
-
-@app.cell
-def _(timeSeriesCharts):
-    timeSeriesCharts[1]
-    return
-
-
-@app.cell
-def _(timeSeriesCharts):
-    mo.ui.table(timeSeriesCharts[1].value)
-    return
-
-
-@app.cell
-def _():
-    # import marimo as mo
-    # import altair as alt
-    import vega_datasets
-
-    # Load some data
-    cars = vega_datasets.data.cars()
-
-    from tabulate import tabulate
-    print(tabulate(cars, headers="keys", tablefmt="psql"))
-
-    # Create an Altair chart
-    chart = (
-        alt.Chart(cars)
-        .mark_point()
-        .encode(
-            x="Horsepower",  # Encoding along the x-axis
-            y="Miles_per_Gallon",  # Encoding along the y-axis
-            color="Origin",  # Category encoding by color
-        )
-    )
-
-    # Make it reactive ⚡
-    chart = mo.ui.altair_chart(chart)
-    return chart, tabulate
-
-
-@app.cell
-def _(chart):
-    # In a new cell, display the chart and its data filtered by the selection
-    mo.vstack([chart, chart.value.head()])
     return
 
 
