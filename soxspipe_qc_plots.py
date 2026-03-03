@@ -46,9 +46,8 @@ def _():
 def _(engine):
     qcDF = mo.sql(
         f"""
-        select `eso seq arm`, `qc_name`, `qc_value`, `qc_order`,  `qc_unit`,`soxspipe_recipe`, `mjd-obs`, `qc_flag`, `status`, `qc_comment` from quality_control_plus;
+        select `eso seq arm`, `qc_name`, `qc_value`, `qc_order`,  `qc_unit`,`soxspipe_recipe`, `mjd-obs`, `qc_flag`, `status`, `qc_comment`, `sof_name`, `file`  as 'product' , `binning`, `slit`, `exptime`, `rospeed` from quality_control_plus;
         """,
-        output=False,
         engine=engine
     )
     return (qcDF,)
@@ -63,6 +62,34 @@ def _(qcDF):
     uniqueArms = qcDF["eso seq arm"].unique()
     # ARM DATAFRAMES
     armDFs = {arm: qcDF[qcDF["eso seq arm"] == arm] for arm in uniqueArms}
+
+    for kk, vv in armDFs.items():
+        vv["group"] = ""
+        if kk.upper() != "NIR":
+            vv.loc[vv["rospeed"].notna(), "group"] += (
+                " ro" + vv.loc[vv["rospeed"].notna()]["rospeed"]
+            )
+            vv.loc[vv["binning"].notna(), "group"] += (
+                " bin" + vv.loc[vv["binning"].notna()]["binning"]
+            )
+            vv.loc[vv["slit"].notna(), "group"] += " " + vv.loc[
+                vv["slit"].notna()
+            ]["slit"].astype(str)
+        elif kk.upper() == "NIR":
+            vv.loc[vv["soxspipe_recipe"] == "soxs-mdark", "group"] += (
+                " exp"
+                + vv.loc[vv["soxspipe_recipe"] == "soxs-mdark"]["exptime"].astype(
+                    str
+                )
+            )
+
+        vv.loc[vv["qc_order"] != "-1", "group"] += (
+            " ord" + vv.loc[vv["qc_order"] != "-1"]["qc_order"]
+        )
+        # vv.loc[vv["product status"] == "fail", "group"] = "fail"
+        vv.sort_values(["group"], inplace=True)
+
+
     # RECIPE DATAFRAMES
     arm_recipe_dfs = {
         arm: {
@@ -149,87 +176,150 @@ def _(arm_recipe_global_dfs, arm_recipe_order_dfs, uniqueArms):
     return arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs
 
 
-@app.function
-# TIME SERIES CHARTS
-def time_series_chart(df, median=None, std=None):
-    qcName = df["qc_name"].iloc[0]
-    unit = df["qc_unit"].iloc[0]
-    df["qc_value"] = pd.to_numeric(df["qc_value"])
-
-    chart = (
-        alt.Chart(df)
-        .mark_point(clip=False)
-        .encode(
-            alt.X(
-                "mjd-obs:Q",
-                axis=alt.Axis(
-                    title="MJD",
-                    format="d",
-                    titleFontSize=16,
-                    labelFontSize=14,
-                    titlePadding=10,
-                ),
-            ).scale(zero=False),
-            alt.Y(
-                "qc_value:Q",
-                axis=alt.Axis(
-                    title=qcName,
-                    titleFontSize=16,
-                    labelFontSize=14,
-                    titlePadding=10,
-                ),
-            ).scale(domain=(median - 3 * std, median + 3 * std), clamp=True),
-            color=alt.Color('product status:N', scale=alt.Scale(scheme='set1'))
-        )
-    )
-    return mo.ui.altair_chart(chart)
-
-
 @app.cell
 def scatter_chart():
     # SCATTER CHARTS
     from sqlalchemy.sql.operators import op
 
 
-    def scatter_chart(df, median=None, std=None, minn=None, maxx=None):
+    def create_charts(df, receipDF, median=None, std=None, minn=None, maxx=None):
         opposites = {"STRUCTX": "STRUCTY"}
 
         qcName = df["qc_name"].iloc[0].upper()
-        # if qcName in opposites.keys():
-        #     antiQcName = opposites[qcName]
-        # elif qcName in opposites.values():
-        #     antiQcName = next(
-        #         key for key, value in opposites.items() if value == qcName
-        #     )
-        # else:
-        #     antiQcName = "mjd-obs"
-        antiQcName = "mjd-obs"
+        qcArm = df["eso seq arm"].iloc[0].upper()
+        keepColumns = [
+            "product",
+            "mjd-obs",
+            qcName,
+            "exptime",
+            "binning",
+            "rospeed",
+            "slit",
+            "qc_order",
+            "qc_flag",
+            "product status",
+            "group",
+        ]
+        if qcArm == "NIR":
+            keepColumns.remove("binning")
+            keepColumns.remove("rospeed")
+
+        qcOrder = df["qc_order"].iloc[0]
+        if qcOrder == "-1":
+            keepColumns.remove("qc_order")
+        df.rename(columns={"qc_value": qcName}, inplace=True)
+
+        if qcName in opposites.keys():
+            antiQcName = opposites[qcName]
+        elif qcName in opposites.values():
+            antiQcName = next(
+                key for key, value in opposites.items() if value == qcName
+            )
+        else:
+            antiQcName = "mjd-obs"
+
+        # DETERMINE Y-AXIS LIMITS BASED ON THE MEDIAN AND STD OF THE QC VALUES
+        if median - 5 * std < minn - 0.5 * std:
+            ymin = minn - 0.5 * std
+        else:
+            ymin = median - 5 * std
+
+        if median + 5 * std < maxx + 0.5 * std:
+            ymax = maxx + 0.5 * std
+        else:
+            ymax = median + 5 * std
+        unit = df["qc_unit"].iloc[0]
+        if unit and str(unit) != "nan":
+            unit = f" ({unit})"
+        else:
+            unit = ""
 
         if antiQcName == "mjd-obs":
             label = "MJD"
+            scatter_chart = None
         else:
+            receipDF = receipDF[antiQcName]
+
+            receipDF["qc_value"] = pd.to_numeric(receipDF["qc_value"])
+            receipDF = receipDF.round(2)
+
+            # match receipDF and df on the sof_name column to ensure they are aligned
+            df = df.merge(
+                receipDF, on="sof_name", how="inner", suffixes=("", "_merged")
+            )
+            if "product" in df.columns:
+                df.set_index("product", inplace=True)
+
+            qcNameDF_stats, median_anti, std_anti, minn_anti, maxx_anti = (
+                get_qc_stats(receipDF)
+            )
+            if median_anti - 5 * std_anti < minn_anti - 0.5 * std_anti:
+                xmin = minn_anti - 0.5 * std_anti
+            else:
+                xmin = median_anti - 5 * std_anti
+
+            if median_anti + 5 * std_anti < maxx_anti + 0.5 * std_anti:
+                xmax = maxx_anti + 0.5 * std_anti
+            else:
+                xmax = median_anti + 5 * std_anti
+
+            df.rename(columns={"qc_value": antiQcName}, inplace=True)
             label = antiQcName
 
-        unit = df["qc_unit"].iloc[0]
+            keepColumns.insert(2, antiQcName)
 
-        if median - 3 * std < minn-0.5*std:
-            ymin = minn-0.5*std
+            if "product" in df.columns:
+                df = df[keepColumns]
+
+            scatter_chart = (
+                alt.Chart(df)
+                .mark_point(clip=True, filled=True)
+                .encode(
+                    alt.X(
+                        f"{antiQcName}:Q",
+                        axis=alt.Axis(
+                            title=f"{label}{unit}",
+                            format="d",
+                            titleFontSize=16,
+                            labelFontSize=14,
+                            titlePadding=10,
+                        ),
+                    ).scale(domain=(xmin, xmax), clamp=True),
+                    alt.Y(
+                        f"{qcName}:Q",
+                        axis=alt.Axis(
+                            title=f"{qcName}{unit}",
+                            titleFontSize=16,
+                            labelFontSize=14,
+                            titlePadding=10,
+                        ),
+                    ).scale(domain=(ymin, ymax), clamp=True),
+                    color=alt.Color(
+                        "group:N", scale=alt.Scale(scheme="tableau20")
+                    ),
+                    shape=alt.Shape("product status:N").scale(
+                        domain=["pass", "fail"], range=["circle", "cross"]
+                    ),
+                )
+                .interactive()
+            )
+
+        if "product" in df.columns:
+            df = df[keepColumns]
+            df.set_index("product", inplace=True)
+
         else:
-            ymin = median - 3 * std
+            keepColumns.remove("product")
+            df = df[keepColumns]
 
-        if median + 3 * std < maxx+0.5*std:
-            ymax = maxx+0.5*std
-        else:
-            ymax = median + 3 * std
-
-        chart = (
+        timeseries_chart = (
             alt.Chart(df)
-            .mark_point(clip=True)
+            .mark_point(clip=True, filled=True)
             .encode(
                 alt.X(
-                    f"{antiQcName}:Q",
+                    f"mjd-obs:Q",
                     axis=alt.Axis(
-                        title=f"{label}",
+                        title="MJD",
                         format="d",
                         titleFontSize=16,
                         labelFontSize=14,
@@ -237,27 +327,68 @@ def scatter_chart():
                     ),
                 ).scale(zero=False),
                 alt.Y(
-                    "qc_value:Q",
+                    f"{qcName}:Q",
                     axis=alt.Axis(
-                        title=qcName,
+                        title=f"{qcName}{unit}",
                         titleFontSize=16,
                         labelFontSize=14,
                         titlePadding=10,
                     ),
                 ).scale(domain=(ymin, ymax), clamp=True),
-                color=alt.Color('product status:N', scale=alt.Scale(scheme='set1'))
+                color=alt.Color("group:N", scale=alt.Scale(scheme="tableau20")),
+                shape=alt.Shape("product status:N").scale(
+                    domain=["pass", "fail"], range=["circle", "cross"]
+                ),
             )
         )
-        return mo.ui.altair_chart(chart)
 
-    return (scatter_chart,)
+        if scatter_chart is None:
+            return mo.ui.altair_chart(timeseries_chart), None
+
+        return mo.ui.altair_chart(timeseries_chart), mo.ui.altair_chart(
+            scatter_chart
+        )
+
+    return (create_charts,)
+
+
+@app.function
+def get_qc_stats(qc_name_df):
+    qc_name_df_stats = (
+        qc_name_df.groupby("product status")["qc_value"]
+        .agg(
+            [
+                "median",
+                ("mad_std", lambda x: np.median(np.abs(x - np.median(x)))),
+                "mean",
+                "std",
+                "min",
+                "max",
+            ]
+        )
+        .reset_index()
+        .round(2)
+    )
+
+    pass_rows = qc_name_df_stats["product status"] == "pass"
+    if pass_rows.any():
+        pass_stats = qc_name_df_stats.loc[pass_rows].iloc[0]
+        median = pass_stats["median"]
+        std = pass_stats["std"]
+        minn = pass_stats["min"]
+        maxx = pass_stats["max"]
+    else:
+        median = std = minn = maxx = None
+
+    return qc_name_df_stats, median, std, minn, maxx
 
 
 @app.cell
-def _(arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs, scatter_chart):
+def _(arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs, create_charts):
     def generate_all_time_series_charts(globalDFDict, orderDFDict):
         globalPages = {}
         orderPages = {}
+
         def build_pages(dfDict, pages, suffix):
             for arm, armDF in dfDict.items():
                 if arm not in pages:
@@ -269,51 +400,33 @@ def _(arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs, scatter_chart):
                         )
                     page = []
                     for qcName, qcNameDF in recipeDF.items():
-                        qcComment = qcNameDF["qc_comment"].iloc[0] if "qc_comment" in qcNameDF.columns else ""
+                        qcComment = (
+                            qcNameDF["qc_comment"].iloc[0]
+                            if "qc_comment" in qcNameDF.columns
+                            else ""
+                        )
                         qcNameDF["qc_value"] = pd.to_numeric(qcNameDF["qc_value"])
                         qcNameDF = qcNameDF.round(2)
-                        name = (
+                        nameTS = (
                             f"{arm}_{recipe}_{qcName}_{suffix}".lower()
                             .replace(" ", "_")
                             .replace("-", "_")
                         )
-                        qcNameDF_stats = (
-                            qcNameDF.groupby("product status")["qc_value"]
-                            .agg(
-                                [
-                                    "median",
-                                    ("mad_std", lambda x: np.median(np.abs(x - np.median(x)))),
-                                    "mean",
-                                    "std",
-                                    "min",
-                                    "max",
-                                ]
-                            )
-                            .reset_index()
-                            .round(2)
+                        nameScat = nameTS.replace("_ts_chart", "_scat_chart")
+
+                        qcNameDF_stats, median, std, minn, maxx = get_qc_stats(
+                            qcNameDF
                         )
-                        median = (
-                            qcNameDF_stats.loc[qcNameDF_stats["product status"] == "pass", "median"].values[0]
-                            if "pass" in qcNameDF_stats["product status"].values
-                            else None
+                        globals()[nameTS], globals()[nameScat] = create_charts(
+                            qcNameDF,
+                            receipDF=recipeDF,
+                            median=median,
+                            std=std,
+                            minn=minn,
+                            maxx=maxx,
                         )
-                        std = (
-                            qcNameDF_stats.loc[qcNameDF_stats["product status"] == "pass", "std"].values[0]
-                            if "pass" in qcNameDF_stats["product status"].values
-                            else None
-                        )
-                        minn = (
-                            qcNameDF_stats.loc[qcNameDF_stats["product status"] == "pass", "min"].values[0]
-                            if "pass" in qcNameDF_stats["product status"].values
-                            else None
-                        )
-                        maxx = (
-                            qcNameDF_stats.loc[qcNameDF_stats["product status"] == "pass", "max"].values[0]
-                            if "pass" in qcNameDF_stats["product status"].values
-                            else None
-                        )
-                        globals()[name] = scatter_chart(qcNameDF, median=median, std=std, minn=minn, maxx=maxx)
-                        globals()[name + "_stats"] = qcNameDF_stats
+
+                        globals()[nameTS + "_stats"] = qcNameDF_stats
                         title = f"""mo.vstack([mo.md(
     '''
     /// details | {qcName}
@@ -322,18 +435,28 @@ def _(arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs, scatter_chart):
         {qcComment}
     ///
     ''')], align='stretch')"""
-                        text = f"mo.vstack([{title},globals()['{name}'],mo.ui.table({name}_stats),mo.ui.table({name}.value)], align='stretch')"
+                        if globals()[nameScat] is not None:
+                            scatterChart = f"mo.vstack([globals()['{nameScat}']], align='stretch'),"
+                        else:
+                            scatterChart = ""
+                        text = f"mo.vstack([{title},mo.hstack([{scatterChart}mo.vstack([globals()['{nameTS}']], align='stretch')], widths=[1,3]),mo.ui.table({nameTS}_stats),mo.ui.table({nameTS}.value)], align='stretch')"
                         page.append(text)
                     if len(page) > 0:
-                        pages[arm][recipe] = "mo.vstack([" + ",".join(page) + "])"
+                        pages[arm][recipe] = (
+                            "mo.vstack([" + ",".join(page) + "], gap=10)"
+                        )
 
         # Initialise globalPages and orderPages with default messages
         for arm, armDF in globalDFDict.items():
             globalPages[arm] = {}
             orderPages[arm] = {}
             for recipe in armDF:
-                globalPages[arm][recipe] = 'mo.ui.text("No global QC data available for this recipe.")'
-                orderPages[arm][recipe] = 'mo.ui.text("No order QC data available for this recipe.")'
+                globalPages[arm][recipe] = (
+                    'mo.ui.text("No global QC data available for this recipe.")'
+                )
+                orderPages[arm][recipe] = (
+                    'mo.ui.text("No order QC data available for this recipe.")'
+                )
 
         build_pages(globalDFDict, globalPages, suffix="global_ts_chart")
         build_pages(orderDFDict, orderPages, suffix="order_ts_chart")
@@ -375,6 +498,86 @@ def _(arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs, scatter_chart):
 
 @app.cell
 def _(
+    nir_soxs_disp_solution_detlines_clip_num_global_ts_chart,
+    nir_soxs_disp_solution_detlines_clip_num_global_ts_chart_stats,
+    nir_soxs_disp_solution_detlines_frac_global_ts_chart,
+    nir_soxs_disp_solution_detlines_frac_global_ts_chart_stats,
+    nir_soxs_disp_solution_detlines_num_global_ts_chart,
+    nir_soxs_disp_solution_detlines_num_global_ts_chart_stats,
+    nir_soxs_disp_solution_detlines_tot_global_ts_chart,
+    nir_soxs_disp_solution_detlines_tot_global_ts_chart_stats,
+    nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart,
+    nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_stats,
+    nir_soxs_disp_solution_r_pin_median_order_ts_chart,
+    nir_soxs_disp_solution_r_pin_median_order_ts_chart_stats,
+    nir_soxs_disp_solution_x_diff_median_order_ts_chart,
+    nir_soxs_disp_solution_x_diff_median_order_ts_chart_stats,
+    nir_soxs_disp_solution_x_res_max_global_ts_chart,
+    nir_soxs_disp_solution_x_res_max_global_ts_chart_stats,
+    nir_soxs_disp_solution_x_res_min_global_ts_chart,
+    nir_soxs_disp_solution_x_res_min_global_ts_chart_stats,
+    nir_soxs_disp_solution_x_res_rms_order_ts_chart,
+    nir_soxs_disp_solution_x_res_rms_order_ts_chart_stats,
+    nir_soxs_disp_solution_xy_diff_median_order_ts_chart,
+    nir_soxs_disp_solution_xy_diff_median_order_ts_chart_stats,
+    nir_soxs_disp_solution_xy_res_max_global_ts_chart,
+    nir_soxs_disp_solution_xy_res_max_global_ts_chart_stats,
+    nir_soxs_disp_solution_xy_res_min_global_ts_chart,
+    nir_soxs_disp_solution_xy_res_min_global_ts_chart_stats,
+    nir_soxs_disp_solution_xy_res_rms_order_ts_chart,
+    nir_soxs_disp_solution_xy_res_rms_order_ts_chart_stats,
+    nir_soxs_disp_solution_y_diff_median_order_ts_chart,
+    nir_soxs_disp_solution_y_diff_median_order_ts_chart_stats,
+    nir_soxs_disp_solution_y_res_max_global_ts_chart,
+    nir_soxs_disp_solution_y_res_max_global_ts_chart_stats,
+    nir_soxs_disp_solution_y_res_min_global_ts_chart,
+    nir_soxs_disp_solution_y_res_min_global_ts_chart_stats,
+    nir_soxs_disp_solution_y_res_rms_order_ts_chart,
+    nir_soxs_disp_solution_y_res_rms_order_ts_chart_stats,
+    nir_soxs_mdark_hotpix_frac_global_ts_chart,
+    nir_soxs_mdark_hotpix_frac_global_ts_chart_stats,
+    nir_soxs_mdark_hotpix_num_global_ts_chart,
+    nir_soxs_mdark_hotpix_num_global_ts_chart_stats,
+    nir_soxs_mdark_mdark_median_global_ts_chart,
+    nir_soxs_mdark_mdark_median_global_ts_chart_stats,
+    nir_soxs_mdark_raw_ron_global_ts_chart,
+    nir_soxs_mdark_raw_ron_global_ts_chart_stats,
+    vis_soxs_disp_solution_detlines_clip_num_global_ts_chart,
+    vis_soxs_disp_solution_detlines_clip_num_global_ts_chart_stats,
+    vis_soxs_disp_solution_detlines_frac_global_ts_chart,
+    vis_soxs_disp_solution_detlines_frac_global_ts_chart_stats,
+    vis_soxs_disp_solution_detlines_num_global_ts_chart,
+    vis_soxs_disp_solution_detlines_num_global_ts_chart_stats,
+    vis_soxs_disp_solution_detlines_tot_global_ts_chart,
+    vis_soxs_disp_solution_detlines_tot_global_ts_chart_stats,
+    vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart,
+    vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_stats,
+    vis_soxs_disp_solution_r_pin_median_order_ts_chart,
+    vis_soxs_disp_solution_r_pin_median_order_ts_chart_stats,
+    vis_soxs_disp_solution_x_diff_median_order_ts_chart,
+    vis_soxs_disp_solution_x_diff_median_order_ts_chart_stats,
+    vis_soxs_disp_solution_x_res_max_global_ts_chart,
+    vis_soxs_disp_solution_x_res_max_global_ts_chart_stats,
+    vis_soxs_disp_solution_x_res_min_global_ts_chart,
+    vis_soxs_disp_solution_x_res_min_global_ts_chart_stats,
+    vis_soxs_disp_solution_x_res_rms_order_ts_chart,
+    vis_soxs_disp_solution_x_res_rms_order_ts_chart_stats,
+    vis_soxs_disp_solution_xy_diff_median_order_ts_chart,
+    vis_soxs_disp_solution_xy_diff_median_order_ts_chart_stats,
+    vis_soxs_disp_solution_xy_res_max_global_ts_chart,
+    vis_soxs_disp_solution_xy_res_max_global_ts_chart_stats,
+    vis_soxs_disp_solution_xy_res_min_global_ts_chart,
+    vis_soxs_disp_solution_xy_res_min_global_ts_chart_stats,
+    vis_soxs_disp_solution_xy_res_rms_order_ts_chart,
+    vis_soxs_disp_solution_xy_res_rms_order_ts_chart_stats,
+    vis_soxs_disp_solution_y_diff_median_order_ts_chart,
+    vis_soxs_disp_solution_y_diff_median_order_ts_chart_stats,
+    vis_soxs_disp_solution_y_res_max_global_ts_chart,
+    vis_soxs_disp_solution_y_res_max_global_ts_chart_stats,
+    vis_soxs_disp_solution_y_res_min_global_ts_chart,
+    vis_soxs_disp_solution_y_res_min_global_ts_chart_stats,
+    vis_soxs_disp_solution_y_res_rms_order_ts_chart,
+    vis_soxs_disp_solution_y_res_rms_order_ts_chart_stats,
     vis_soxs_mbias_badpix_frac_global_ts_chart,
     vis_soxs_mbias_badpix_frac_global_ts_chart_stats,
     vis_soxs_mbias_badpix_num_global_ts_chart,
@@ -391,6 +594,14 @@ def _(
     vis_soxs_mbias_structx_global_ts_chart_stats,
     vis_soxs_mbias_structy_global_ts_chart,
     vis_soxs_mbias_structy_global_ts_chart_stats,
+    vis_soxs_mdark_hotpix_frac_global_ts_chart,
+    vis_soxs_mdark_hotpix_frac_global_ts_chart_stats,
+    vis_soxs_mdark_hotpix_num_global_ts_chart,
+    vis_soxs_mdark_hotpix_num_global_ts_chart_stats,
+    vis_soxs_mdark_mdark_median_global_ts_chart,
+    vis_soxs_mdark_mdark_median_global_ts_chart_stats,
+    vis_soxs_mdark_raw_ron_global_ts_chart,
+    vis_soxs_mdark_raw_ron_global_ts_chart_stats,
 ):
     mo.hstack([mo.vstack([mo.ui.tabs({'VIS': mo.ui.tabs({'soxs-mbias': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
     '''
@@ -399,56 +610,364 @@ def _(
 
         Fraction of bad pixels
     ///
-    ''')], align='stretch'),globals()['vis_soxs_mbias_badpix_frac_global_ts_chart'],mo.ui.table(vis_soxs_mbias_badpix_frac_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_badpix_frac_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_badpix_frac_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mbias_badpix_frac_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_badpix_frac_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
     '''
     /// details | BADPIX NUM
         type: info
 
         Number of bad pixels
     ///
-    ''')], align='stretch'),globals()['vis_soxs_mbias_badpix_num_global_ts_chart'],mo.ui.table(vis_soxs_mbias_badpix_num_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_badpix_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_badpix_num_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mbias_badpix_num_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_badpix_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
     '''
     /// details | FPN FRACMAX
         type: info
 
         Max periodic pattern noise ratio in raw bias frames
     ///
-    ''')], align='stretch'),globals()['vis_soxs_mbias_fpn_fracmax_global_ts_chart'],mo.ui.table(vis_soxs_mbias_fpn_fracmax_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_fpn_fracmax_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_fpn_fracmax_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mbias_fpn_fracmax_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_fpn_fracmax_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
     '''
     /// details | MASTER RON
         type: info
 
         [e-] Combined RON in MBIAS
     ///
-    ''')], align='stretch'),globals()['vis_soxs_mbias_master_ron_global_ts_chart'],mo.ui.table(vis_soxs_mbias_master_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_master_ron_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_master_ron_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mbias_master_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_master_ron_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
     '''
     /// details | MBIAS MEDIAN
         type: info
 
         [e-] Median flux level of master bias
     ///
-    ''')], align='stretch'),globals()['vis_soxs_mbias_mbias_median_global_ts_chart'],mo.ui.table(vis_soxs_mbias_mbias_median_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_mbias_median_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_mbias_median_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mbias_mbias_median_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_mbias_median_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
     '''
     /// details | RAW RON
         type: info
 
         [e-] RON in single BIAS
     ///
-    ''')], align='stretch'),globals()['vis_soxs_mbias_raw_ron_global_ts_chart'],mo.ui.table(vis_soxs_mbias_raw_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_raw_ron_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_raw_ron_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mbias_raw_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_raw_ron_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
     '''
     /// details | STRUCTX
         type: info
 
         Slope of BIAS in X direction
     ///
-    ''')], align='stretch'),globals()['vis_soxs_mbias_structx_global_ts_chart'],mo.ui.table(vis_soxs_mbias_structx_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_structx_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_structx_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_mbias_structx_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mbias_structx_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_structx_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
     '''
     /// details | STRUCTY
         type: info
 
         Slope of BIAS in Y direction
     ///
-    ''')], align='stretch'),globals()['vis_soxs_mbias_structy_global_ts_chart'],mo.ui.table(vis_soxs_mbias_structy_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_structy_global_ts_chart.value)], align='stretch')]), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False)}, lazy=False)}, lazy=False)], align='stretch')], justify='center')
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_structy_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_mbias_structy_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mbias_structy_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_structy_global_ts_chart.value)], align='stretch')], gap=10), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False),'soxs-mdark': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | HOTPIX FRAC
+        type: info
+
+        Fraction of hot pixels
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mdark_hotpix_frac_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mdark_hotpix_frac_global_ts_chart_stats),mo.ui.table(vis_soxs_mdark_hotpix_frac_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | HOTPIX NUM
+        type: info
+
+        Number of hot pixels
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mdark_hotpix_num_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mdark_hotpix_num_global_ts_chart_stats),mo.ui.table(vis_soxs_mdark_hotpix_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | MDARK MEDIAN
+        type: info
+
+        [e-] Median flux level of master dark
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mdark_mdark_median_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mdark_mdark_median_global_ts_chart_stats),mo.ui.table(vis_soxs_mdark_mdark_median_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | RAW RON
+        type: info
+
+        [e-] RON in single DARK
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mdark_raw_ron_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_mdark_raw_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mdark_raw_ron_global_ts_chart.value)], align='stretch')], gap=10), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False),'soxs-disp-solution': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | DETLINES CLIP NUM
+        type: info
+
+        Total number of detected lines clipped during solution fitting
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_detlines_clip_num_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_detlines_clip_num_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_detlines_clip_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | DETLINES FRAC
+        type: info
+
+        Proportion of input line-list lines detected on single pinhole frame
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_detlines_frac_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_detlines_frac_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_detlines_frac_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | DETLINES NUM
+        type: info
+
+        Number of lines detected in single pinhole frame
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_detlines_num_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_detlines_num_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_detlines_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | DETLINES TOT
+        type: info
+
+        Total number of line in single line-list
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_detlines_tot_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_detlines_tot_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_detlines_tot_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | X RES MAX
+        type: info
+
+        [px] Maximum residual in dispersion solution fit along x-axis
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_res_max_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_x_res_max_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_res_max_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | X RES MIN
+        type: info
+
+        [px] Minimum residual in dispersion solution fit along x-axis
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_res_min_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_x_res_min_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_res_min_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | XY RES MAX
+        type: info
+
+        [px] Maximum residual in dispersion solution fit (XY combined)
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_res_max_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_xy_res_max_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_res_max_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | XY RES MIN
+        type: info
+
+        [px] Minimum residual in dispersion solution fit (XY combined)
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_res_min_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_xy_res_min_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_res_min_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | Y RES MAX
+        type: info
+
+        [px] Maximum residual in dispersion solution fit along y-axis
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_y_res_max_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_y_res_max_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_y_res_max_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | Y RES MIN
+        type: info
+
+        [px] Minimum residual in dispersion solution fit along y-axis
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_y_res_min_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_y_res_min_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_y_res_min_global_ts_chart.value)], align='stretch')], gap=10), 'ORDER QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | FWHM PIN MEDIAN
+        type: info
+
+        [px] Median FWHM of detected lines in pinhole frames for order 4
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | R PIN MEDIAN
+        type: info
+
+        Median spectral resolution measured from detected lines in pinhole frames for order 4
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_r_pin_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_r_pin_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_r_pin_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | X DIFF MEDIAN
+        type: info
+
+        [px] Median difference between predicted and observed line positions along x-axis for order 4
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_diff_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_x_diff_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_diff_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | X RES RMS
+        type: info
+
+        [px] Std-dev of residual in dispersion solution fit along x-axis for order 4
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_res_rms_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_x_res_rms_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_res_rms_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | XY DIFF MEDIAN
+        type: info
+
+        [px] Median difference between predicted and observed line positions (XY combined) for order 4
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_diff_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_xy_diff_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_diff_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | XY RES RMS
+        type: info
+
+        [px] Std-dev of residual in dispersion solution (XY combined) for order 4
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_res_rms_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_xy_res_rms_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_res_rms_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | Y DIFF MEDIAN
+        type: info
+
+        [px] Median difference between predicted and observed line positions along y-axis for order 4
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_y_diff_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_y_diff_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_y_diff_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | Y RES RMS
+        type: info
+
+        [px] Std-dev of residual in dispersion solution fit along y-axis for order 4
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_y_res_rms_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(vis_soxs_disp_solution_y_res_rms_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_y_res_rms_order_ts_chart.value)], align='stretch')], gap=10)}, lazy=False)}, lazy=False),'NIR': mo.ui.tabs({'soxs-disp-solution': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | DETLINES CLIP NUM
+        type: info
+
+        Total number of detected lines clipped during solution fitting
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_detlines_clip_num_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_detlines_clip_num_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_detlines_clip_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | DETLINES FRAC
+        type: info
+
+        Proportion of input line-list lines detected on single pinhole frame
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_detlines_frac_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_detlines_frac_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_detlines_frac_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | DETLINES NUM
+        type: info
+
+        Number of lines detected in single pinhole frame
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_detlines_num_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_detlines_num_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_detlines_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | DETLINES TOT
+        type: info
+
+        Total number of line in single line-list
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_detlines_tot_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_detlines_tot_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_detlines_tot_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | X RES MAX
+        type: info
+
+        [px] Maximum residual in dispersion solution fit along x-axis
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_res_max_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_x_res_max_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_res_max_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | X RES MIN
+        type: info
+
+        [px] Minimum residual in dispersion solution fit along x-axis
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_res_min_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_x_res_min_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_res_min_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | XY RES MAX
+        type: info
+
+        [px] Maximum residual in dispersion solution fit (XY combined)
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_res_max_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_xy_res_max_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_res_max_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | XY RES MIN
+        type: info
+
+        [px] Minimum residual in dispersion solution fit (XY combined)
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_res_min_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_xy_res_min_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_res_min_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | Y RES MAX
+        type: info
+
+        [px] Maximum residual in dispersion solution fit along y-axis
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_y_res_max_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_y_res_max_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_y_res_max_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | Y RES MIN
+        type: info
+
+        [px] Minimum residual in dispersion solution fit along y-axis
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_y_res_min_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_y_res_min_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_y_res_min_global_ts_chart.value)], align='stretch')], gap=10), 'ORDER QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | FWHM PIN MEDIAN
+        type: info
+
+        [px] Median FWHM of detected lines in pinhole frames for order 10
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | R PIN MEDIAN
+        type: info
+
+        Median spectral resolution measured from detected lines in pinhole frames for order 10
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_r_pin_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_r_pin_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_r_pin_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | X DIFF MEDIAN
+        type: info
+
+        [px] Median difference between predicted and observed line positions along x-axis for order 10
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_diff_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_x_diff_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_diff_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | X RES RMS
+        type: info
+
+        [px] Std-dev of residual in dispersion solution fit along x-axis for order 10
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_res_rms_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_x_res_rms_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_res_rms_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | XY DIFF MEDIAN
+        type: info
+
+        [px] Median difference between predicted and observed line positions (XY combined) for order 10
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_diff_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_xy_diff_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_diff_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | XY RES RMS
+        type: info
+
+        [px] Std-dev of residual in dispersion solution (XY combined) for order 10
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_res_rms_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_xy_res_rms_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_res_rms_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | Y DIFF MEDIAN
+        type: info
+
+        [px] Median difference between predicted and observed line positions along y-axis for order 10
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_y_diff_median_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_y_diff_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_y_diff_median_order_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | Y RES RMS
+        type: info
+
+        [px] Std-dev of residual in dispersion solution fit along y-axis for order 10
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_y_res_rms_order_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_disp_solution_y_res_rms_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_y_res_rms_order_ts_chart.value)], align='stretch')], gap=10)}, lazy=False),'soxs-mdark': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | HOTPIX FRAC
+        type: info
+
+        Fraction of hot pixels
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_mdark_hotpix_frac_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_mdark_hotpix_frac_global_ts_chart_stats),mo.ui.table(nir_soxs_mdark_hotpix_frac_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | HOTPIX NUM
+        type: info
+
+        Number of hot pixels
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_mdark_hotpix_num_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_mdark_hotpix_num_global_ts_chart_stats),mo.ui.table(nir_soxs_mdark_hotpix_num_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | MDARK MEDIAN
+        type: info
+
+        [e-] Median flux level of master dark
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_mdark_mdark_median_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_mdark_mdark_median_global_ts_chart_stats),mo.ui.table(nir_soxs_mdark_mdark_median_global_ts_chart.value)], align='stretch'),mo.vstack([mo.vstack([mo.md(
+    '''
+    /// details | RAW RON
+        type: info
+
+        [e-] RON in single DARK
+    ///
+    ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_mdark_raw_ron_global_ts_chart']], align='stretch')], widths=[1,3]),mo.ui.table(nir_soxs_mdark_raw_ron_global_ts_chart_stats),mo.ui.table(nir_soxs_mdark_raw_ron_global_ts_chart.value)], align='stretch')], gap=10), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False)}, lazy=False)}, lazy=False)], align='stretch')], justify='center')
     return
 
 
