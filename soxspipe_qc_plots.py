@@ -46,10 +46,10 @@ def _():
 def _(engine):
     qcDF = mo.sql(
         f"""
-        select `eso seq arm`, `qc_name`, `qc_value`, `qc_order`,  `qc_unit`,`soxspipe_recipe`, `mjd-obs`, `qc_flag`, `status`, `qc_comment`, `sof_name`, `file`  as 'product' , `binning`, `slit`, `exptime`, `rospeed` from quality_control_plus;
+        select `eso seq arm`, `qc_name`, `qc_value`, `qc_value_min`, `qc_value_max`, `qc_order`,  `qc_unit`,`soxspipe_recipe`, `mjd-obs`, `qc_flag`, `status`, `qc_comment`, `sof_name`, `file`  as 'product' , `binning`, `slit`, `exptime`, `rospeed`  from quality_control_plus;
         """,
         output=False,
-        engine=engine
+        engine=engine,
     )
     return (qcDF,)
 
@@ -201,6 +201,37 @@ def scatter_chart():
         qcName = df["qc_name"].iloc[0].upper()
         qcArm = df["eso seq arm"].iloc[0].upper()
         qcRecipe = df["soxspipe_recipe"].iloc[0].lower()
+        lower_bound = df["qc_value_min"].iloc[0]
+        upper_bound = df["qc_value_max"].iloc[0]
+
+        bounds = False
+        if lower_bound != "nan":
+            bounds = True
+            lower_bound = float(lower_bound)
+            upper_bound = float(upper_bound)
+            band = (
+                alt.Chart(
+                    pd.DataFrame({"lower": [lower_bound], "upper": [upper_bound]})
+                )
+                .mark_rect(opacity=0.2, color="lightblue")
+                .encode(
+                    y=alt.Y("lower:Q"),
+                    y2=alt.Y2("upper:Q"),
+                    tooltip=alt.value("Acceptable Data Region"),
+                )
+            )
+
+            line_lower = (
+                alt.Chart(pd.DataFrame({"y": [lower_bound]}))
+                .mark_rule(strokeDash=[5, 5], opacity=0.7, color="#dc322f")
+                .encode(y="y:Q", tooltip=alt.value("Pipeline Lower Guardrail"))
+            )
+
+            line_upper = (
+                alt.Chart(pd.DataFrame({"y": [upper_bound]}))
+                .mark_rule(strokeDash=[5, 5], opacity=0.7, color="#dc322f")
+                .encode(y="y:Q", tooltip=alt.value("Pipeline Upper Guardrail"))
+            )
 
         opposites = {
             "STRUCTX": "STRUCTY",
@@ -254,15 +285,19 @@ def scatter_chart():
             antiQcName = "mjd-obs"
 
         # DETERMINE Y-AXIS LIMITS BASED ON THE MEDIAN AND STD OF THE QC VALUES
-        if median - 5 * std < minn - 0.5 * std:
-            ymin = minn - 0.5 * std
+        if bounds:
+            ymin = lower_bound - (upper_bound - lower_bound) * 0.15
+            ymax = upper_bound + (upper_bound - lower_bound) * 0.15
         else:
-            ymin = median - 5 * std
+            if median - 5 * std < minn - 0.5 * std:
+                ymin = minn - 0.5 * std
+            else:
+                ymin = median - 5 * std
 
-        if median + 5 * std < maxx + 0.5 * std:
-            ymax = maxx + 0.5 * std
-        else:
-            ymax = median + 5 * std
+            if median + 5 * std < maxx + 0.5 * std:
+                ymax = maxx + 0.5 * std
+            else:
+                ymax = median + 5 * std
         unit = df["qc_unit"].iloc[0]
         if unit and str(unit) != "nan":
             unit = f" ({unit})"
@@ -293,15 +328,89 @@ def scatter_chart():
             qcNameDF_stats, median_anti, std_anti, minn_anti, maxx_anti = (
                 get_qc_stats(receipDF)
             )
-            if median_anti - 5 * std_anti < minn_anti - 0.5 * std_anti:
-                xmin = minn_anti - 0.5 * std_anti
-            else:
-                xmin = median_anti - 5 * std_anti
 
-            if median_anti + 5 * std_anti < maxx_anti + 0.5 * std_anti:
-                xmax = maxx_anti + 0.5 * std_anti
+            lower_bound2 = df["qc_value_min"].iloc[0]
+            upper_bound2 = df["qc_value_max"].iloc[0]
+            bounds2 = False
+            if lower_bound2 != "nan":
+                bounds2 = True
+                lower_bound2 = float(lower_bound2)
+                upper_bound2 = float(upper_bound2)
+                band2 = (
+                    alt.Chart(
+                        pd.DataFrame(
+                            {"lower": [lower_bound2], "upper": [upper_bound2]}
+                        )
+                    )
+                    .mark_rect(opacity=0.1, color="lightblue")
+                    .encode(
+                        y=alt.Y("lower:Q"),
+                        y2=alt.Y2("upper:Q"),
+                        tooltip=alt.value("Acceptable Data Region"),
+                    )
+                )
+
+                line_lower2 = (
+                    alt.Chart(pd.DataFrame({"y": [lower_bound2]}))
+                    .mark_rule(strokeDash=[5, 5], opacity=0.7, color="#dc322f")
+                    .encode(y="y:Q", tooltip=alt.value("Pipeline Lower Guardrail"))
+                )
+
+                line_upper2 = (
+                    alt.Chart(pd.DataFrame({"y": [upper_bound2]}))
+                    .mark_rule(strokeDash=[5, 5], opacity=0.7, color="#dc322f")
+                    .encode(y="y:Q", tooltip=alt.value("Pipeline Upper Guardrail"))
+                )
+
+                line_lowerx = (
+                    alt.Chart(pd.DataFrame({"x": [lower_bound2]}))
+                    .mark_rule(strokeDash=[5, 5], opacity=0.7, color="#dc322f")
+                    .encode(x="x:Q", tooltip=alt.value("Pipeline Lower Guardrail"))
+                )
+
+                line_upperx = (
+                    alt.Chart(pd.DataFrame({"x": [upper_bound2]}))
+                    .mark_rule(strokeDash=[5, 5], opacity=0.7, color="#dc322f")
+                    .encode(x="x:Q", tooltip=alt.value("Pipeline Upper Guardrail"))
+                )
+
+                if bounds:
+                    box = (
+                        alt.Chart(
+                            pd.DataFrame(
+                                {
+                                    "x": [lower_bound2],
+                                    "x2": [upper_bound2],
+                                    "y": [lower_bound],
+                                    "y2": [upper_bound],
+                                }
+                            )
+                        )
+                        .mark_rect(opacity=0.1, color="lightblue")
+                        .encode(
+                            x="x:Q",
+                            x2="x2:Q",
+                            y="y:Q",
+                            y2="y2:Q",
+                            tooltip=alt.value("Acceptable Data Region"),
+                        )
+                    )
+                else:
+                    box = band2
+
+            if bounds2:
+                xmin = lower_bound2 - (upper_bound2 - lower_bound2) * 0.15
+                xmax = upper_bound2 + (upper_bound2 - lower_bound2) * 0.15
             else:
-                xmax = median_anti + 5 * std_anti
+                if median_anti - 5 * std_anti < minn_anti - 0.5 * std_anti:
+                    xmin = minn_anti - 0.5 * std_anti
+                else:
+                    xmin = median_anti - 5 * std_anti
+
+                if median_anti + 5 * std_anti < maxx_anti + 0.5 * std_anti:
+                    xmax = maxx_anti + 0.5 * std_anti
+                else:
+                    xmax = median_anti + 5 * std_anti
 
             df.rename(columns={"qc_value": antiQcName}, inplace=True)
             label = antiQcName
@@ -313,7 +422,10 @@ def scatter_chart():
                 df.set_index("product", inplace=True)
             elif "product" in keepColumns:
                 keepColumns.remove("product")
+
             df = df[keepColumns]
+
+            selection1 = alt.selection_interval(name="top_layer_selection")
 
             scatter_chart = (
                 alt.Chart(df)
@@ -345,7 +457,9 @@ def scatter_chart():
                         domain=["pass", "fail"], range=["circle", "square"]
                     ),
                 )
-            )
+            ).add_params(selection1)
+
+            selection2 = alt.selection_interval(name="top_layer_selection")
 
             timeseries_chart2 = (
                 alt.Chart(df)
@@ -377,7 +491,31 @@ def scatter_chart():
                         domain=["pass", "fail"], range=["circle", "square"]
                     ),
                 )
-            )
+            ).add_params(selection2)
+
+            if bounds and bounds2:
+                scatter_chart = alt.layer(
+                    box,
+                    line_lower,
+                    line_upper,
+                    line_lowerx,
+                    line_upperx,
+                    scatter_chart,
+                    data=df,
+                )
+            elif bounds:
+                scatter_chart = alt.layer(
+                    band, line_lower, line_upper, scatter_chart, data=df
+                )
+            elif bounds2:
+                scatter_chart = alt.layer(
+                    box, line_lowerx, line_upperx, scatter_chart, data=df
+                )
+
+            if bounds2:
+                timeseries_chart2 = alt.layer(
+                    band2, line_lower2, line_upper2, timeseries_chart2, data=df
+                )
 
         if "product" in df.columns:
             df = df[keepColumns]
@@ -393,25 +531,51 @@ def scatter_chart():
             alt.value("transparent"),
         )
 
-        cutoff = pd.DataFrame({"start": [0, 8, 30], "stop": [8, 30, 100]})
+        # selection3 = alt.selection_interval(
+        #     name="top_layer_selection",
+        # )
 
-        areas = (
-            alt.Chart(cutoff.reset_index())
-            .mark_rect(opacity=0.2)
-            .encode(
-                x=alt.value(0),
-                x2=alt.value(300000),
-                y="start",  # pixels from top
-                y2="stop",  # pixels from top
-                color="index:N",
-            )
-        )
+        # HERE
+        # timeseries_chart = (
+        #     alt.Chart(df)
+        #     .mark_point(
+        #         clip=True, size=55, filled=True,strokeWidth=0.2
+        #     )
+        #     .encode(
+        #         alt.X(
+        #             f"mjd-obs:Q",
+        #             axis=alt.Axis(
+        #                 title="MJD",
+        #                 format="d",
+        #                 titleFontSize=16,
+        #                 labelFontSize=14,
+        #                 titlePadding=10,
+        #             ),
+        #         ).scale(zero=False),
+        #         alt.Y(
+        #             f"{qcName}:Q",
+        #             axis=alt.Axis(
+        #                 title=f"{qcName}{unit}",
+        #                 titleFontSize=16,
+        #                 labelFontSize=14,
+        #                 titlePadding=10,
+        #             ),
+        #         ).scale(domain=(ymin, ymax), clamp=True),
+        #         color=alt.Color("group:N", scale=alt.Scale(scheme="tableau20")),
+        #         stroke=alt.Stroke("group:N", scale=alt.Scale(scheme="tableau20")),
+        #         shape=alt.Shape("product status:N").scale(
+        #             domain=["pass", "fail"],
+        #             range=["circle", "square"],
+        #         ),
+        #         fillOpacity=alt.Fill("product status:N")
+        #         .legend(None)
+        #         .scale(domain=["pass", "fail"], range=[0.7, 0.1]),
+        #     )
+        # )
 
         timeseries_chart = (
             alt.Chart(df)
-            .mark_point(
-                clip=True, size=55, filled=True, color="#dc322f", strokeWidth=0.2
-            )
+            .mark_point(clip=True, size=55, filled=True, strokeWidth=0.2)
             .encode(
                 alt.X(
                     f"mjd-obs:Q",
@@ -433,20 +597,21 @@ def scatter_chart():
                     ),
                 ).scale(domain=(ymin, ymax), clamp=True),
                 color=alt.Color("group:N", scale=alt.Scale(scheme="tableau20")),
-                stroke=alt.Stroke("group:N", scale=alt.Scale(scheme="tableau20")),
-                shape=alt.Shape("product status:N").scale(
-                    domain=["pass", "fail"],
-                    range=["circle", "square"],
-                ),
-                fillOpacity=alt.Fill("product status:N")
-                .legend(None)
-                .scale(domain=["pass", "fail"], range=[0.7, 0.1]),
             )
         )
 
-        this = (areas + timeseries_chart).interactive()
+        if bounds:
+            timeseries_chart = alt.layer(
+                band + line_lower + line_upper, timeseries_chart, data=df
+            )
+
         if scatter_chart is None:
-            return mo.ui.altair_chart(this), None, None, None
+            return (
+                mo.ui.altair_chart(timeseries_chart),
+                None,
+                None,
+                None,
+            )
 
         return (
             mo.ui.altair_chart(timeseries_chart),
@@ -889,944 +1054,4276 @@ def _(
     vis_soxs_order_centres_xresrms_global_ts_chart,
     vis_soxs_order_centres_xresrms_global_ts_chart_stats,
 ):
+    vis_soxs_mbias_badpix_frac_global_ts_chart_tab = (
+        vis_soxs_mbias_badpix_frac_global_ts_chart.value
+    )
 
-    vis_soxs_mbias_badpix_frac_global_ts_chart_tab = vis_soxs_mbias_badpix_frac_global_ts_chart.value
-                            
 
-    vis_soxs_mbias_badpix_num_global_ts_chart_tab = vis_soxs_mbias_badpix_num_global_ts_chart.value
-                            
+    vis_soxs_mbias_badpix_num_global_ts_chart_tab = (
+        vis_soxs_mbias_badpix_num_global_ts_chart.value
+    )
 
-    vis_soxs_mbias_fpn_fracmax_global_ts_chart_tab = vis_soxs_mbias_fpn_fracmax_global_ts_chart.value
-                            
 
-    vis_soxs_mbias_master_ron_global_ts_chart_tab = vis_soxs_mbias_master_ron_global_ts_chart.value
-                            
+    vis_soxs_mbias_fpn_fracmax_global_ts_chart_tab = (
+        vis_soxs_mbias_fpn_fracmax_global_ts_chart.value
+    )
 
-    vis_soxs_mbias_mbias_median_global_ts_chart_tab = vis_soxs_mbias_mbias_median_global_ts_chart.value
-                            
 
-    vis_soxs_mbias_raw_ron_global_ts_chart_tab = vis_soxs_mbias_raw_ron_global_ts_chart.value
-                            
+    vis_soxs_mbias_master_ron_global_ts_chart_tab = (
+        vis_soxs_mbias_master_ron_global_ts_chart.value
+    )
+
+
+    vis_soxs_mbias_mbias_median_global_ts_chart_tab = (
+        vis_soxs_mbias_mbias_median_global_ts_chart.value
+    )
+
+
+    vis_soxs_mbias_raw_ron_global_ts_chart_tab = (
+        vis_soxs_mbias_raw_ron_global_ts_chart.value
+    )
+
 
     if not vis_soxs_mbias_structx_global_scat_chart.value.empty:
-        vis_soxs_mbias_structx_global_ts_chart_tab = vis_soxs_mbias_structx_global_scat_chart.value
+        vis_soxs_mbias_structx_global_ts_chart_tab = (
+            vis_soxs_mbias_structx_global_scat_chart.value
+        )
     elif not vis_soxs_mbias_structx_global_ts2_chart.value.empty:
-        vis_soxs_mbias_structx_global_ts_chart_tab = vis_soxs_mbias_structx_global_ts2_chart.value
+        vis_soxs_mbias_structx_global_ts_chart_tab = (
+            vis_soxs_mbias_structx_global_ts2_chart.value
+        )
     else:
-        vis_soxs_mbias_structx_global_ts_chart_tab = vis_soxs_mbias_structx_global_ts_chart.value    
-                            
+        vis_soxs_mbias_structx_global_ts_chart_tab = (
+            vis_soxs_mbias_structx_global_ts_chart.value
+        )
 
-    vis_soxs_mdark_hotpix_frac_global_ts_chart_tab = vis_soxs_mdark_hotpix_frac_global_ts_chart.value
-                            
 
-    vis_soxs_mdark_hotpix_num_global_ts_chart_tab = vis_soxs_mdark_hotpix_num_global_ts_chart.value
-                            
+    vis_soxs_mdark_hotpix_frac_global_ts_chart_tab = (
+        vis_soxs_mdark_hotpix_frac_global_ts_chart.value
+    )
 
-    vis_soxs_mdark_mdark_median_global_ts_chart_tab = vis_soxs_mdark_mdark_median_global_ts_chart.value
-                            
 
-    vis_soxs_mdark_raw_ron_global_ts_chart_tab = vis_soxs_mdark_raw_ron_global_ts_chart.value
-                            
+    vis_soxs_mdark_hotpix_num_global_ts_chart_tab = (
+        vis_soxs_mdark_hotpix_num_global_ts_chart.value
+    )
 
-    vis_soxs_disp_solution_detlines_clip_num_global_ts_chart_tab = vis_soxs_disp_solution_detlines_clip_num_global_ts_chart.value
-                            
 
-    vis_soxs_disp_solution_detlines_frac_global_ts_chart_tab = vis_soxs_disp_solution_detlines_frac_global_ts_chart.value
-                            
+    vis_soxs_mdark_mdark_median_global_ts_chart_tab = (
+        vis_soxs_mdark_mdark_median_global_ts_chart.value
+    )
 
-    vis_soxs_disp_solution_detlines_num_global_ts_chart_tab = vis_soxs_disp_solution_detlines_num_global_ts_chart.value
-                            
 
-    vis_soxs_disp_solution_detlines_tot_global_ts_chart_tab = vis_soxs_disp_solution_detlines_tot_global_ts_chart.value
-                            
+    vis_soxs_mdark_raw_ron_global_ts_chart_tab = (
+        vis_soxs_mdark_raw_ron_global_ts_chart.value
+    )
+
+
+    vis_soxs_disp_solution_detlines_clip_num_global_ts_chart_tab = (
+        vis_soxs_disp_solution_detlines_clip_num_global_ts_chart.value
+    )
+
+
+    vis_soxs_disp_solution_detlines_frac_global_ts_chart_tab = (
+        vis_soxs_disp_solution_detlines_frac_global_ts_chart.value
+    )
+
+
+    vis_soxs_disp_solution_detlines_num_global_ts_chart_tab = (
+        vis_soxs_disp_solution_detlines_num_global_ts_chart.value
+    )
+
+
+    vis_soxs_disp_solution_detlines_tot_global_ts_chart_tab = (
+        vis_soxs_disp_solution_detlines_tot_global_ts_chart.value
+    )
+
 
     if not vis_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = vis_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value
+        vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = vis_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value
+        vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_r_pin_median_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab = vis_soxs_disp_solution_r_pin_median_global_scat_chart.value
+        vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_r_pin_median_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_r_pin_median_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab = vis_soxs_disp_solution_r_pin_median_global_ts2_chart.value
+        vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_r_pin_median_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab = vis_soxs_disp_solution_r_pin_median_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_r_pin_median_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_diff_median_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab = vis_soxs_disp_solution_x_diff_median_global_scat_chart.value
+        vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_median_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_diff_median_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab = vis_soxs_disp_solution_x_diff_median_global_ts2_chart.value
+        vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_median_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab = vis_soxs_disp_solution_x_diff_median_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_median_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_diff_sd_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = vis_soxs_disp_solution_x_diff_sd_global_scat_chart.value
+        vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_sd_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_diff_sd_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = vis_soxs_disp_solution_x_diff_sd_global_ts2_chart.value
+        vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_sd_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = vis_soxs_disp_solution_x_diff_sd_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_sd_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_res_max_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_res_max_global_ts_chart_tab = vis_soxs_disp_solution_x_res_max_global_scat_chart.value
+        vis_soxs_disp_solution_x_res_max_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_max_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_res_max_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_res_max_global_ts_chart_tab = vis_soxs_disp_solution_x_res_max_global_ts2_chart.value
+        vis_soxs_disp_solution_x_res_max_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_max_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_res_max_global_ts_chart_tab = vis_soxs_disp_solution_x_res_max_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_res_max_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_max_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_res_median_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_res_median_global_ts_chart_tab = vis_soxs_disp_solution_x_res_median_global_scat_chart.value
+        vis_soxs_disp_solution_x_res_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_median_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_res_median_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_res_median_global_ts_chart_tab = vis_soxs_disp_solution_x_res_median_global_ts2_chart.value
+        vis_soxs_disp_solution_x_res_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_median_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_res_median_global_ts_chart_tab = vis_soxs_disp_solution_x_res_median_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_res_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_median_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_res_sd_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab = vis_soxs_disp_solution_x_res_sd_global_scat_chart.value
+        vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_sd_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_res_sd_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab = vis_soxs_disp_solution_x_res_sd_global_ts2_chart.value
+        vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_sd_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab = vis_soxs_disp_solution_x_res_sd_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_sd_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_xy_diff_median_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = vis_soxs_disp_solution_xy_diff_median_global_scat_chart.value
+        vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_diff_median_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_xy_diff_median_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = vis_soxs_disp_solution_xy_diff_median_global_ts2_chart.value
+        vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_diff_median_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = vis_soxs_disp_solution_xy_diff_median_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_diff_median_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_xy_res_max_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_xy_res_max_global_ts_chart_tab = vis_soxs_disp_solution_xy_res_max_global_scat_chart.value
+        vis_soxs_disp_solution_xy_res_max_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_max_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_xy_res_max_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_xy_res_max_global_ts_chart_tab = vis_soxs_disp_solution_xy_res_max_global_ts2_chart.value
+        vis_soxs_disp_solution_xy_res_max_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_max_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_xy_res_max_global_ts_chart_tab = vis_soxs_disp_solution_xy_res_max_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_xy_res_max_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_max_global_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_xy_res_median_global_scat_chart.value.empty:
-        vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab = vis_soxs_disp_solution_xy_res_median_global_scat_chart.value
+        vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_median_global_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_xy_res_median_global_ts2_chart.value.empty:
-        vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab = vis_soxs_disp_solution_xy_res_median_global_ts2_chart.value
+        vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_median_global_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab = vis_soxs_disp_solution_xy_res_median_global_ts_chart.value    
-                            
+        vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_median_global_ts_chart.value
+        )
 
-    vis_soxs_order_centres_norders_global_ts_chart_tab = vis_soxs_order_centres_norders_global_ts_chart.value
-                            
 
-    vis_soxs_order_centres_psamp_global_ts_chart_tab = vis_soxs_order_centres_psamp_global_ts_chart.value
-                            
+    vis_soxs_order_centres_norders_global_ts_chart_tab = (
+        vis_soxs_order_centres_norders_global_ts_chart.value
+    )
 
-    vis_soxs_order_centres_samples_nclip_global_ts_chart_tab = vis_soxs_order_centres_samples_nclip_global_ts_chart.value
-                            
 
-    vis_soxs_order_centres_samples_num_global_ts_chart_tab = vis_soxs_order_centres_samples_num_global_ts_chart.value
-                            
+    vis_soxs_order_centres_psamp_global_ts_chart_tab = (
+        vis_soxs_order_centres_psamp_global_ts_chart.value
+    )
 
-    vis_soxs_order_centres_samples_tot_global_ts_chart_tab = vis_soxs_order_centres_samples_tot_global_ts_chart.value
-                            
 
-    vis_soxs_order_centres_xresmax_global_ts_chart_tab = vis_soxs_order_centres_xresmax_global_ts_chart.value
-                            
+    vis_soxs_order_centres_samples_nclip_global_ts_chart_tab = (
+        vis_soxs_order_centres_samples_nclip_global_ts_chart.value
+    )
 
-    vis_soxs_order_centres_xresmin_global_ts_chart_tab = vis_soxs_order_centres_xresmin_global_ts_chart.value
-                            
 
-    vis_soxs_order_centres_xresrms_global_ts_chart_tab = vis_soxs_order_centres_xresrms_global_ts_chart.value
-                            
+    vis_soxs_order_centres_samples_num_global_ts_chart_tab = (
+        vis_soxs_order_centres_samples_num_global_ts_chart.value
+    )
 
-    nir_soxs_disp_solution_detlines_clip_num_global_ts_chart_tab = nir_soxs_disp_solution_detlines_clip_num_global_ts_chart.value
-                            
 
-    nir_soxs_disp_solution_detlines_frac_global_ts_chart_tab = nir_soxs_disp_solution_detlines_frac_global_ts_chart.value
-                            
+    vis_soxs_order_centres_samples_tot_global_ts_chart_tab = (
+        vis_soxs_order_centres_samples_tot_global_ts_chart.value
+    )
 
-    nir_soxs_disp_solution_detlines_num_global_ts_chart_tab = nir_soxs_disp_solution_detlines_num_global_ts_chart.value
-                            
 
-    nir_soxs_disp_solution_detlines_tot_global_ts_chart_tab = nir_soxs_disp_solution_detlines_tot_global_ts_chart.value
-                            
+    vis_soxs_order_centres_xresmax_global_ts_chart_tab = (
+        vis_soxs_order_centres_xresmax_global_ts_chart.value
+    )
+
+
+    vis_soxs_order_centres_xresmin_global_ts_chart_tab = (
+        vis_soxs_order_centres_xresmin_global_ts_chart.value
+    )
+
+
+    vis_soxs_order_centres_xresrms_global_ts_chart_tab = (
+        vis_soxs_order_centres_xresrms_global_ts_chart.value
+    )
+
+
+    nir_soxs_disp_solution_detlines_clip_num_global_ts_chart_tab = (
+        nir_soxs_disp_solution_detlines_clip_num_global_ts_chart.value
+    )
+
+
+    nir_soxs_disp_solution_detlines_frac_global_ts_chart_tab = (
+        nir_soxs_disp_solution_detlines_frac_global_ts_chart.value
+    )
+
+
+    nir_soxs_disp_solution_detlines_num_global_ts_chart_tab = (
+        nir_soxs_disp_solution_detlines_num_global_ts_chart.value
+    )
+
+
+    nir_soxs_disp_solution_detlines_tot_global_ts_chart_tab = (
+        nir_soxs_disp_solution_detlines_tot_global_ts_chart.value
+    )
+
 
     if not nir_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = nir_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value
+        nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = nir_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value
+        nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_r_pin_median_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab = nir_soxs_disp_solution_r_pin_median_global_scat_chart.value
+        nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_r_pin_median_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_r_pin_median_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab = nir_soxs_disp_solution_r_pin_median_global_ts2_chart.value
+        nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_r_pin_median_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab = nir_soxs_disp_solution_r_pin_median_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_r_pin_median_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_diff_median_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab = nir_soxs_disp_solution_x_diff_median_global_scat_chart.value
+        nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_median_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_diff_median_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab = nir_soxs_disp_solution_x_diff_median_global_ts2_chart.value
+        nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_median_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab = nir_soxs_disp_solution_x_diff_median_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_median_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_diff_sd_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = nir_soxs_disp_solution_x_diff_sd_global_scat_chart.value
+        nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_sd_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_diff_sd_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = nir_soxs_disp_solution_x_diff_sd_global_ts2_chart.value
+        nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_sd_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = nir_soxs_disp_solution_x_diff_sd_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_sd_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_res_max_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_res_max_global_ts_chart_tab = nir_soxs_disp_solution_x_res_max_global_scat_chart.value
+        nir_soxs_disp_solution_x_res_max_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_max_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_res_max_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_res_max_global_ts_chart_tab = nir_soxs_disp_solution_x_res_max_global_ts2_chart.value
+        nir_soxs_disp_solution_x_res_max_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_max_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_res_max_global_ts_chart_tab = nir_soxs_disp_solution_x_res_max_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_res_max_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_max_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_res_median_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_res_median_global_ts_chart_tab = nir_soxs_disp_solution_x_res_median_global_scat_chart.value
+        nir_soxs_disp_solution_x_res_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_median_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_res_median_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_res_median_global_ts_chart_tab = nir_soxs_disp_solution_x_res_median_global_ts2_chart.value
+        nir_soxs_disp_solution_x_res_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_median_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_res_median_global_ts_chart_tab = nir_soxs_disp_solution_x_res_median_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_res_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_median_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_res_sd_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab = nir_soxs_disp_solution_x_res_sd_global_scat_chart.value
+        nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_sd_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_res_sd_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab = nir_soxs_disp_solution_x_res_sd_global_ts2_chart.value
+        nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_sd_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab = nir_soxs_disp_solution_x_res_sd_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_sd_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_xy_diff_median_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = nir_soxs_disp_solution_xy_diff_median_global_scat_chart.value
+        nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_diff_median_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_xy_diff_median_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = nir_soxs_disp_solution_xy_diff_median_global_ts2_chart.value
+        nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_diff_median_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = nir_soxs_disp_solution_xy_diff_median_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_diff_median_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_xy_res_max_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_xy_res_max_global_ts_chart_tab = nir_soxs_disp_solution_xy_res_max_global_scat_chart.value
+        nir_soxs_disp_solution_xy_res_max_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_max_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_xy_res_max_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_xy_res_max_global_ts_chart_tab = nir_soxs_disp_solution_xy_res_max_global_ts2_chart.value
+        nir_soxs_disp_solution_xy_res_max_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_max_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_xy_res_max_global_ts_chart_tab = nir_soxs_disp_solution_xy_res_max_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_xy_res_max_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_max_global_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_xy_res_median_global_scat_chart.value.empty:
-        nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab = nir_soxs_disp_solution_xy_res_median_global_scat_chart.value
+        nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_median_global_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_xy_res_median_global_ts2_chart.value.empty:
-        nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab = nir_soxs_disp_solution_xy_res_median_global_ts2_chart.value
+        nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_median_global_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab = nir_soxs_disp_solution_xy_res_median_global_ts_chart.value    
-                            
+        nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_median_global_ts_chart.value
+        )
 
-    nir_soxs_order_centres_norders_global_ts_chart_tab = nir_soxs_order_centres_norders_global_ts_chart.value
-                            
 
-    nir_soxs_order_centres_psamp_global_ts_chart_tab = nir_soxs_order_centres_psamp_global_ts_chart.value
-                            
+    nir_soxs_order_centres_norders_global_ts_chart_tab = (
+        nir_soxs_order_centres_norders_global_ts_chart.value
+    )
 
-    nir_soxs_order_centres_samples_nclip_global_ts_chart_tab = nir_soxs_order_centres_samples_nclip_global_ts_chart.value
-                            
 
-    nir_soxs_order_centres_samples_num_global_ts_chart_tab = nir_soxs_order_centres_samples_num_global_ts_chart.value
-                            
+    nir_soxs_order_centres_psamp_global_ts_chart_tab = (
+        nir_soxs_order_centres_psamp_global_ts_chart.value
+    )
 
-    nir_soxs_order_centres_samples_tot_global_ts_chart_tab = nir_soxs_order_centres_samples_tot_global_ts_chart.value
-                            
 
-    nir_soxs_order_centres_yresmax_global_ts_chart_tab = nir_soxs_order_centres_yresmax_global_ts_chart.value
-                            
+    nir_soxs_order_centres_samples_nclip_global_ts_chart_tab = (
+        nir_soxs_order_centres_samples_nclip_global_ts_chart.value
+    )
 
-    nir_soxs_order_centres_yresmin_global_ts_chart_tab = nir_soxs_order_centres_yresmin_global_ts_chart.value
-                            
 
-    nir_soxs_order_centres_yresrms_global_ts_chart_tab = nir_soxs_order_centres_yresrms_global_ts_chart.value
-                            
+    nir_soxs_order_centres_samples_num_global_ts_chart_tab = (
+        nir_soxs_order_centres_samples_num_global_ts_chart.value
+    )
 
-    nir_soxs_mdark_hotpix_frac_global_ts_chart_tab = nir_soxs_mdark_hotpix_frac_global_ts_chart.value
-                            
 
-    nir_soxs_mdark_hotpix_num_global_ts_chart_tab = nir_soxs_mdark_hotpix_num_global_ts_chart.value
-                            
+    nir_soxs_order_centres_samples_tot_global_ts_chart_tab = (
+        nir_soxs_order_centres_samples_tot_global_ts_chart.value
+    )
 
-    nir_soxs_mdark_mdark_median_global_ts_chart_tab = nir_soxs_mdark_mdark_median_global_ts_chart.value
-                            
 
-    nir_soxs_mdark_raw_ron_global_ts_chart_tab = nir_soxs_mdark_raw_ron_global_ts_chart.value
-                            
+    nir_soxs_order_centres_yresmax_global_ts_chart_tab = (
+        nir_soxs_order_centres_yresmax_global_ts_chart.value
+    )
+
+
+    nir_soxs_order_centres_yresmin_global_ts_chart_tab = (
+        nir_soxs_order_centres_yresmin_global_ts_chart.value
+    )
+
+
+    nir_soxs_order_centres_yresrms_global_ts_chart_tab = (
+        nir_soxs_order_centres_yresrms_global_ts_chart.value
+    )
+
+
+    nir_soxs_mdark_hotpix_frac_global_ts_chart_tab = (
+        nir_soxs_mdark_hotpix_frac_global_ts_chart.value
+    )
+
+
+    nir_soxs_mdark_hotpix_num_global_ts_chart_tab = (
+        nir_soxs_mdark_hotpix_num_global_ts_chart.value
+    )
+
+
+    nir_soxs_mdark_mdark_median_global_ts_chart_tab = (
+        nir_soxs_mdark_mdark_median_global_ts_chart.value
+    )
+
+
+    nir_soxs_mdark_raw_ron_global_ts_chart_tab = (
+        nir_soxs_mdark_raw_ron_global_ts_chart.value
+    )
+
 
     if not vis_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value.empty:
-        vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = vis_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value
+        vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value.empty:
-        vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = vis_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value
+        vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value    
-                            
+        vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_r_pin_median_order_scat_chart.value.empty:
-        vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab = vis_soxs_disp_solution_r_pin_median_order_scat_chart.value
+        vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_r_pin_median_order_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_r_pin_median_order_ts2_chart.value.empty:
-        vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab = vis_soxs_disp_solution_r_pin_median_order_ts2_chart.value
+        vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_r_pin_median_order_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab = vis_soxs_disp_solution_r_pin_median_order_ts_chart.value    
-                            
+        vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_r_pin_median_order_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_diff_median_order_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab = vis_soxs_disp_solution_x_diff_median_order_scat_chart.value
+        vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_median_order_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_diff_median_order_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab = vis_soxs_disp_solution_x_diff_median_order_ts2_chart.value
+        vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_median_order_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab = vis_soxs_disp_solution_x_diff_median_order_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_median_order_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_diff_sd_order_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = vis_soxs_disp_solution_x_diff_sd_order_scat_chart.value
+        vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_sd_order_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_diff_sd_order_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = vis_soxs_disp_solution_x_diff_sd_order_ts2_chart.value
+        vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_sd_order_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = vis_soxs_disp_solution_x_diff_sd_order_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_diff_sd_order_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_res_median_order_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_res_median_order_ts_chart_tab = vis_soxs_disp_solution_x_res_median_order_scat_chart.value
+        vis_soxs_disp_solution_x_res_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_median_order_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_res_median_order_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_res_median_order_ts_chart_tab = vis_soxs_disp_solution_x_res_median_order_ts2_chart.value
+        vis_soxs_disp_solution_x_res_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_median_order_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_res_median_order_ts_chart_tab = vis_soxs_disp_solution_x_res_median_order_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_res_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_median_order_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_x_res_sd_order_scat_chart.value.empty:
-        vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab = vis_soxs_disp_solution_x_res_sd_order_scat_chart.value
+        vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_sd_order_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_x_res_sd_order_ts2_chart.value.empty:
-        vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab = vis_soxs_disp_solution_x_res_sd_order_ts2_chart.value
+        vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_sd_order_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab = vis_soxs_disp_solution_x_res_sd_order_ts_chart.value    
-                            
+        vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab = (
+            vis_soxs_disp_solution_x_res_sd_order_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_xy_diff_median_order_scat_chart.value.empty:
-        vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = vis_soxs_disp_solution_xy_diff_median_order_scat_chart.value
+        vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_diff_median_order_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_xy_diff_median_order_ts2_chart.value.empty:
-        vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = vis_soxs_disp_solution_xy_diff_median_order_ts2_chart.value
+        vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_diff_median_order_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = vis_soxs_disp_solution_xy_diff_median_order_ts_chart.value    
-                            
+        vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_diff_median_order_ts_chart.value
+        )
+
 
     if not vis_soxs_disp_solution_xy_res_median_order_scat_chart.value.empty:
-        vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab = vis_soxs_disp_solution_xy_res_median_order_scat_chart.value
+        vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_median_order_scat_chart.value
+        )
     elif not vis_soxs_disp_solution_xy_res_median_order_ts2_chart.value.empty:
-        vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab = vis_soxs_disp_solution_xy_res_median_order_ts2_chart.value
+        vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_median_order_ts2_chart.value
+        )
     else:
-        vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab = vis_soxs_disp_solution_xy_res_median_order_ts_chart.value    
-                            
+        vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab = (
+            vis_soxs_disp_solution_xy_res_median_order_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value.empty:
-        nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = nir_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value
+        nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value.empty:
-        nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = nir_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value
+        nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value    
-                            
+        nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_r_pin_median_order_scat_chart.value.empty:
-        nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab = nir_soxs_disp_solution_r_pin_median_order_scat_chart.value
+        nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_r_pin_median_order_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_r_pin_median_order_ts2_chart.value.empty:
-        nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab = nir_soxs_disp_solution_r_pin_median_order_ts2_chart.value
+        nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_r_pin_median_order_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab = nir_soxs_disp_solution_r_pin_median_order_ts_chart.value    
-                            
+        nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_r_pin_median_order_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_diff_median_order_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab = nir_soxs_disp_solution_x_diff_median_order_scat_chart.value
+        nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_median_order_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_diff_median_order_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab = nir_soxs_disp_solution_x_diff_median_order_ts2_chart.value
+        nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_median_order_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab = nir_soxs_disp_solution_x_diff_median_order_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_median_order_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_diff_sd_order_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = nir_soxs_disp_solution_x_diff_sd_order_scat_chart.value
+        nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_sd_order_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_diff_sd_order_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = nir_soxs_disp_solution_x_diff_sd_order_ts2_chart.value
+        nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_sd_order_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = nir_soxs_disp_solution_x_diff_sd_order_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_diff_sd_order_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_res_median_order_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_res_median_order_ts_chart_tab = nir_soxs_disp_solution_x_res_median_order_scat_chart.value
+        nir_soxs_disp_solution_x_res_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_median_order_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_res_median_order_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_res_median_order_ts_chart_tab = nir_soxs_disp_solution_x_res_median_order_ts2_chart.value
+        nir_soxs_disp_solution_x_res_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_median_order_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_res_median_order_ts_chart_tab = nir_soxs_disp_solution_x_res_median_order_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_res_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_median_order_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_x_res_sd_order_scat_chart.value.empty:
-        nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab = nir_soxs_disp_solution_x_res_sd_order_scat_chart.value
+        nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_sd_order_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_x_res_sd_order_ts2_chart.value.empty:
-        nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab = nir_soxs_disp_solution_x_res_sd_order_ts2_chart.value
+        nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_sd_order_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab = nir_soxs_disp_solution_x_res_sd_order_ts_chart.value    
-                            
+        nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab = (
+            nir_soxs_disp_solution_x_res_sd_order_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_xy_diff_median_order_scat_chart.value.empty:
-        nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = nir_soxs_disp_solution_xy_diff_median_order_scat_chart.value
+        nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_diff_median_order_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_xy_diff_median_order_ts2_chart.value.empty:
-        nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = nir_soxs_disp_solution_xy_diff_median_order_ts2_chart.value
+        nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_diff_median_order_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = nir_soxs_disp_solution_xy_diff_median_order_ts_chart.value    
-                            
+        nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_diff_median_order_ts_chart.value
+        )
+
 
     if not nir_soxs_disp_solution_xy_res_median_order_scat_chart.value.empty:
-        nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab = nir_soxs_disp_solution_xy_res_median_order_scat_chart.value
+        nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_median_order_scat_chart.value
+        )
     elif not nir_soxs_disp_solution_xy_res_median_order_ts2_chart.value.empty:
-        nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab = nir_soxs_disp_solution_xy_res_median_order_ts2_chart.value
+        nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_median_order_ts2_chart.value
+        )
     else:
-        nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab = nir_soxs_disp_solution_xy_res_median_order_ts_chart.value    
-                            
+        nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab = (
+            nir_soxs_disp_solution_xy_res_median_order_ts_chart.value
+        )
 
 
-    mo.hstack([mo.vstack([mo.ui.tabs({'VIS': mo.ui.tabs({'soxs-mbias': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+    mo.hstack(
+        [
+            mo.vstack(
+                [
+                    mo.ui.tabs(
+                        {
+                            "VIS": mo.ui.tabs(
+                                {
+                                    "soxs-mbias": mo.ui.tabs(
+                                        {
+                                            "GLOBAL QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | BADPIX FRAC
             type: info
 
             Fraction of bad pixels
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_badpix_frac_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mbias_badpix_frac_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_badpix_frac_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_badpix_frac_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_badpix_frac_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_badpix_frac_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | BADPIX NUM
             type: info
 
             Number of bad pixels
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_badpix_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mbias_badpix_num_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_badpix_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_badpix_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_badpix_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_badpix_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | FPN FRACMAX
             type: info
 
             Max periodic pattern noise ratio in raw bias frames
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_fpn_fracmax_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mbias_fpn_fracmax_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_fpn_fracmax_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_fpn_fracmax_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_fpn_fracmax_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_fpn_fracmax_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | MASTER RON
             type: info
 
             [e-] Combined RON in MBIAS
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_master_ron_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mbias_master_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_master_ron_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_master_ron_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_master_ron_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_master_ron_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | MBIAS MEDIAN
             type: info
 
             [e-] Median flux level of master bias
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_mbias_median_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mbias_mbias_median_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_mbias_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_mbias_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_mbias_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_mbias_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | RAW RON
             type: info
 
             [e-] RON in single BIAS
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_raw_ron_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mbias_raw_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_raw_ron_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_raw_ron_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_raw_ron_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_raw_ron_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | STRUCTX & STRUCTY
             type: info
 
             Slope of BIAS in X direction & Slope of BIAS in Y direction
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mbias_structx_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_mbias_structx_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_mbias_structx_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_mbias_structx_global_ts_chart_stats),mo.ui.table(vis_soxs_mbias_structx_global_ts_chart_tab)], align='stretch')], gap=10), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False),'soxs-mdark': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_structx_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_structx_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mbias_structx_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_structx_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mbias_structx_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                            "ORDER QCs": mo.ui.text(
+                                                "No order QC data available for this recipe."
+                                            ),
+                                        },
+                                        lazy=False,
+                                    ),
+                                    "soxs-mdark": mo.ui.tabs(
+                                        {
+                                            "GLOBAL QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | HOTPIX FRAC
             type: info
 
             Fraction of hot pixels
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mdark_hotpix_frac_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mdark_hotpix_frac_global_ts_chart_stats),mo.ui.table(vis_soxs_mdark_hotpix_frac_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mdark_hotpix_frac_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mdark_hotpix_frac_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mdark_hotpix_frac_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | HOTPIX NUM
             type: info
 
             Number of hot pixels
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mdark_hotpix_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mdark_hotpix_num_global_ts_chart_stats),mo.ui.table(vis_soxs_mdark_hotpix_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mdark_hotpix_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mdark_hotpix_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mdark_hotpix_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | MDARK MEDIAN
             type: info
 
             [e-] Median flux level of master dark
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mdark_mdark_median_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mdark_mdark_median_global_ts_chart_stats),mo.ui.table(vis_soxs_mdark_mdark_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mdark_mdark_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mdark_mdark_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mdark_mdark_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | RAW RON
             type: info
 
             [e-] RON in single DARK
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_mdark_raw_ron_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_mdark_raw_ron_global_ts_chart_stats),mo.ui.table(vis_soxs_mdark_raw_ron_global_ts_chart_tab)], align='stretch')], gap=10), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False),'soxs-disp-solution': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_mdark_raw_ron_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mdark_raw_ron_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_mdark_raw_ron_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                            "ORDER QCs": mo.ui.text(
+                                                "No order QC data available for this recipe."
+                                            ),
+                                        },
+                                        lazy=False,
+                                    ),
+                                    "soxs-disp-solution": mo.ui.tabs(
+                                        {
+                                            "GLOBAL QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | DETLINES CLIP NUM
             type: info
 
             Total number of detected lines clipped during solution fitting
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_detlines_clip_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_disp_solution_detlines_clip_num_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_detlines_clip_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_detlines_clip_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_detlines_clip_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_detlines_clip_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | DETLINES FRAC
             type: info
 
             Proportion of input line-list lines detected on single pinhole frame
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_detlines_frac_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_disp_solution_detlines_frac_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_detlines_frac_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_detlines_frac_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_detlines_frac_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_detlines_frac_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | DETLINES NUM
             type: info
 
             Number of lines detected in single pinhole frame
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_detlines_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_disp_solution_detlines_num_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_detlines_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_detlines_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_detlines_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_detlines_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | DETLINES TOT
             type: info
 
             Total number of line in single line-list
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_detlines_tot_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_disp_solution_detlines_tot_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_detlines_tot_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_detlines_tot_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_detlines_tot_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_detlines_tot_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | FWHM PIN MEDIAN & FWHM PIN SD
             type: info
 
             [px] Median FWHM of detected lines in pinhole frames & [px] Std-dev FWHM of detected lines in pinhole frames
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_fwhm_pin_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_fwhm_pin_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_fwhm_pin_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_fwhm_pin_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | R PIN MEDIAN & R PIN SD
             type: info
 
             Median spectral resolution measured from detected lines in pinhole frames & Std-dev spectral resolution measured from detected lines in pinhole frames
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_r_pin_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_r_pin_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_r_pin_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_r_pin_median_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_r_pin_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_r_pin_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_r_pin_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_r_pin_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X DIFF MEDIAN & Y DIFF MEDIAN
             type: info
 
             [px] Median absolute difference between predicted and observed line positions along x-axis & [px] Median absolute difference between predicted and observed line positions along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_diff_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_diff_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_diff_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_diff_median_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_diff_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X DIFF SD & Y DIFF SD
             type: info
 
             [px] Std-dev of difference between predicted and observed line positions along x-axis & [px] Std-dev of difference between predicted and observed line positions along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_diff_sd_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_diff_sd_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_diff_sd_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_diff_sd_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_sd_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_sd_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_sd_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_diff_sd_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES MAX & Y RES MAX
             type: info
 
             [px] Maximum residual in dispersion solution fit along x-axis & [px] Maximum residual in dispersion solution fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_res_max_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_max_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_max_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_res_max_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_res_max_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_max_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_max_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_max_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_max_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_max_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES MEDIAN & Y RES MEDIAN
             type: info
 
             [px] Median residual in dispersion solution fit along x-axis & [px] Median residual in dispersion solution fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_res_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_res_median_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_res_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES SD & Y RES SD
             type: info
 
             [px] Std-dev of residual in dispersion solution fit along x-axis & [px] Std-dev of residual in dispersion solution fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_res_sd_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_sd_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_sd_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_res_sd_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_sd_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_sd_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_sd_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_sd_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY DIFF MEDIAN & XY DIFF SD
             type: info
 
             [px] Median difference between predicted and observed line positions (XY combined) & [px] Std-dev of difference between predicted and observed line positions (XY combined)
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_diff_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_diff_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_diff_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_xy_diff_median_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_diff_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_diff_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_diff_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_diff_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY RES MAX & XY RES MIN
             type: info
 
             [px] Maximum residual in dispersion solution fit (XY combined) & [px] Minimum residual in dispersion solution fit (XY combined)
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_res_max_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_res_max_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_res_max_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_xy_res_max_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_res_max_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_max_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_max_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_max_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_res_max_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_res_max_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY RES MEDIAN & XY RES SD
             type: info
 
             [px] Median residual in dispersion solution fit (XY combined) & [px] Std-dev of residual in dispersion solution (XY combined)
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_res_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_res_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_res_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_xy_res_median_global_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab)], align='stretch')], gap=10), 'ORDER QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_res_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                            "ORDER QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | FWHM PIN MEDIAN & FWHM PIN SD
             type: info
 
             [px] Median FWHM of detected lines in pinhole frames for order 3 & [px] Std-dev of FWHM of detected lines in pinhole frames for order 3
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_fwhm_pin_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_fwhm_pin_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_fwhm_pin_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_fwhm_pin_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | R PIN MEDIAN & R PIN SD
             type: info
 
             Median spectral resolution measured from detected lines in pinhole frames for order 3 & Std-dev of spectral resolution measured from detected lines in pinhole frames for order 3
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_r_pin_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_r_pin_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_r_pin_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_r_pin_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_r_pin_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_r_pin_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_r_pin_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_r_pin_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X DIFF MEDIAN & Y DIFF MEDIAN
             type: info
 
             [px] Median difference between predicted and observed line positions along x-axis for order 3 & [px] Median difference between predicted and observed line positions along y-axis for order 3
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_diff_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_diff_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_diff_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_diff_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_diff_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X DIFF SD & Y DIFF SD
             type: info
 
             [px] Std-dev of difference between predicted and observed line positions along x-axis for order 3 & [px] Std-dev of difference between predicted and observed line positions along y-axis for order 3
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_diff_sd_order_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_diff_sd_order_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_diff_sd_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_diff_sd_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_sd_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_sd_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_diff_sd_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_diff_sd_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES MEDIAN & Y RES MEDIAN
             type: info
 
             [px] Median residual in dispersion solution fit along x-axis for order 3 & [px] Median residual in dispersion solution fit along y-axis for order 3
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_res_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_res_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_res_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES SD & Y RES SD
             type: info
 
             [px] Std-dev of residual in dispersion solution fit along x-axis for order 3 & [px] Std-dev of residual in dispersion solution fit along y-axis for order 3
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_x_res_sd_order_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_sd_order_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_x_res_sd_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_x_res_sd_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_sd_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_sd_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_x_res_sd_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_sd_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY DIFF MEDIAN & XY DIFF SD
             type: info
 
             [px] Median difference between predicted and observed line positions (XY combined) for order 3 & [px] Std-dev of difference between predicted and observed line positions (XY combined) for order 3
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_diff_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_diff_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_diff_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_xy_diff_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_diff_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_diff_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_diff_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_diff_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY RES MEDIAN & XY RES SD
             type: info
 
             [px] Median residual in dispersion solution fit (XY combined) for order 3 & [px] Std-dev of residual in dispersion solution (XY combined) for order 3
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_disp_solution_xy_res_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_res_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['vis_soxs_disp_solution_xy_res_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(vis_soxs_disp_solution_xy_res_median_order_ts_chart_stats),mo.ui.table(vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab)], align='stretch')], gap=10)}, lazy=False),'soxs-order-centres': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_disp_solution_xy_res_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_res_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                        },
+                                        lazy=False,
+                                    ),
+                                    "soxs-order-centres": mo.ui.tabs(
+                                        {
+                                            "GLOBAL QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | NORDERS
             type: info
 
             Number of order centre traces found
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_order_centres_norders_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_order_centres_norders_global_ts_chart_stats),mo.ui.table(vis_soxs_order_centres_norders_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_order_centres_norders_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_norders_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_norders_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | PSAMP
             type: info
 
             Proportion of samples where a continuum is detected
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_order_centres_psamp_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_order_centres_psamp_global_ts_chart_stats),mo.ui.table(vis_soxs_order_centres_psamp_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_order_centres_psamp_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_psamp_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_psamp_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | SAMPLES NCLIP
             type: info
 
             Number of continuum sample clipped during solution fitting
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_order_centres_samples_nclip_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_order_centres_samples_nclip_global_ts_chart_stats),mo.ui.table(vis_soxs_order_centres_samples_nclip_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_order_centres_samples_nclip_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_samples_nclip_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_samples_nclip_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | SAMPLES NUM
             type: info
 
             Number of samples where a continuum is detected
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_order_centres_samples_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_order_centres_samples_num_global_ts_chart_stats),mo.ui.table(vis_soxs_order_centres_samples_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_order_centres_samples_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_samples_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_samples_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | SAMPLES TOT
             type: info
 
             Total number of samples along orders
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_order_centres_samples_tot_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_order_centres_samples_tot_global_ts_chart_stats),mo.ui.table(vis_soxs_order_centres_samples_tot_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_order_centres_samples_tot_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_samples_tot_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_samples_tot_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XRESMAX
             type: info
 
             [px] Maximum residual in order centres fit along x-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_order_centres_xresmax_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_order_centres_xresmax_global_ts_chart_stats),mo.ui.table(vis_soxs_order_centres_xresmax_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_order_centres_xresmax_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_xresmax_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_xresmax_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XRESMIN
             type: info
 
             [px] Minimum residual in order centres fit along x-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_order_centres_xresmin_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_order_centres_xresmin_global_ts_chart_stats),mo.ui.table(vis_soxs_order_centres_xresmin_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_order_centres_xresmin_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_xresmin_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_xresmin_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XRESRMS
             type: info
 
             [px] Std-dev of residual order centres fit along x-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['vis_soxs_order_centres_xresrms_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(vis_soxs_order_centres_xresrms_global_ts_chart_stats),mo.ui.table(vis_soxs_order_centres_xresrms_global_ts_chart_tab)], align='stretch')], gap=10), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False)}, lazy=False),'NIR': mo.ui.tabs({'soxs-disp-solution': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "vis_soxs_order_centres_xresrms_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_xresrms_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                vis_soxs_order_centres_xresrms_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                            "ORDER QCs": mo.ui.text(
+                                                "No order QC data available for this recipe."
+                                            ),
+                                        },
+                                        lazy=False,
+                                    ),
+                                },
+                                lazy=False,
+                            ),
+                            "NIR": mo.ui.tabs(
+                                {
+                                    "soxs-disp-solution": mo.ui.tabs(
+                                        {
+                                            "GLOBAL QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | DETLINES CLIP NUM
             type: info
 
             Total number of detected lines clipped during solution fitting
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_detlines_clip_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_disp_solution_detlines_clip_num_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_detlines_clip_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_detlines_clip_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_detlines_clip_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_detlines_clip_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | DETLINES FRAC
             type: info
 
             Proportion of input line-list lines detected on single pinhole frame
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_detlines_frac_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_disp_solution_detlines_frac_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_detlines_frac_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_detlines_frac_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_detlines_frac_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_detlines_frac_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | DETLINES NUM
             type: info
 
             Number of lines detected in single pinhole frame
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_detlines_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_disp_solution_detlines_num_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_detlines_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_detlines_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_detlines_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_detlines_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | DETLINES TOT
             type: info
 
             Total number of line in single line-list
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_detlines_tot_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_disp_solution_detlines_tot_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_detlines_tot_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_detlines_tot_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_detlines_tot_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_detlines_tot_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | FWHM PIN MEDIAN & FWHM PIN SD
             type: info
 
             [px] Median FWHM of detected lines in pinhole frames & [px] Std-dev FWHM of detected lines in pinhole frames
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_fwhm_pin_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_fwhm_pin_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_fwhm_pin_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_fwhm_pin_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | R PIN MEDIAN & R PIN SD
             type: info
 
             Median spectral resolution measured from detected lines in pinhole frames & Std-dev spectral resolution measured from detected lines in pinhole frames
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_r_pin_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_r_pin_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_r_pin_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_r_pin_median_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_r_pin_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_r_pin_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_r_pin_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_r_pin_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X DIFF MEDIAN & Y DIFF MEDIAN
             type: info
 
             [px] Median absolute difference between predicted and observed line positions along x-axis & [px] Median absolute difference between predicted and observed line positions along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_diff_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_diff_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_diff_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_diff_median_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_diff_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X DIFF SD & Y DIFF SD
             type: info
 
             [px] Std-dev of difference between predicted and observed line positions along x-axis & [px] Std-dev of difference between predicted and observed line positions along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_diff_sd_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_diff_sd_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_diff_sd_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_diff_sd_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_sd_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_sd_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_sd_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_diff_sd_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES MAX & Y RES MAX
             type: info
 
             [px] Maximum residual in dispersion solution fit along x-axis & [px] Maximum residual in dispersion solution fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_res_max_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_max_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_max_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_res_max_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_res_max_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_max_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_max_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_max_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_max_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_max_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES MEDIAN & Y RES MEDIAN
             type: info
 
             [px] Median residual in dispersion solution fit along x-axis & [px] Median residual in dispersion solution fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_res_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_res_median_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_res_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES SD & Y RES SD
             type: info
 
             [px] Std-dev of residual in dispersion solution fit along x-axis & [px] Std-dev of residual in dispersion solution fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_res_sd_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_sd_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_sd_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_res_sd_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_sd_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_sd_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_sd_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_sd_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY DIFF MEDIAN & XY DIFF SD
             type: info
 
             [px] Median difference between predicted and observed line positions (XY combined) & [px] Std-dev of difference between predicted and observed line positions (XY combined)
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_diff_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_diff_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_diff_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_xy_diff_median_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_diff_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_diff_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_diff_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_diff_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY RES MAX & XY RES MIN
             type: info
 
             [px] Maximum residual in dispersion solution fit (XY combined) & [px] Minimum residual in dispersion solution fit (XY combined)
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_res_max_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_res_max_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_res_max_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_xy_res_max_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_res_max_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_max_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_max_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_max_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_res_max_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_res_max_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY RES MEDIAN & XY RES SD
             type: info
 
             [px] Median residual in dispersion solution fit (XY combined) & [px] Std-dev of residual in dispersion solution (XY combined)
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_res_median_global_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_res_median_global_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_res_median_global_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_xy_res_median_global_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab)], align='stretch')], gap=10), 'ORDER QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_median_global_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_median_global_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_res_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                            "ORDER QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | FWHM PIN MEDIAN & FWHM PIN SD
             type: info
 
             [px] Median FWHM of detected lines in pinhole frames for order 10 & [px] Std-dev of FWHM of detected lines in pinhole frames for order 10
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_fwhm_pin_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_fwhm_pin_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_fwhm_pin_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_fwhm_pin_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | R PIN MEDIAN & R PIN SD
             type: info
 
             Median spectral resolution measured from detected lines in pinhole frames for order 10 & Std-dev of spectral resolution measured from detected lines in pinhole frames for order 10
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_r_pin_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_r_pin_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_r_pin_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_r_pin_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_r_pin_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_r_pin_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_r_pin_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_r_pin_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X DIFF MEDIAN & Y DIFF MEDIAN
             type: info
 
             [px] Median difference between predicted and observed line positions along x-axis for order 10 & [px] Median difference between predicted and observed line positions along y-axis for order 10
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_diff_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_diff_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_diff_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_diff_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_diff_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X DIFF SD & Y DIFF SD
             type: info
 
             [px] Std-dev of difference between predicted and observed line positions along x-axis for order 10 & [px] Std-dev of difference between predicted and observed line positions along y-axis for order 10
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_diff_sd_order_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_diff_sd_order_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_diff_sd_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_diff_sd_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_sd_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_sd_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_diff_sd_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_diff_sd_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES MEDIAN & Y RES MEDIAN
             type: info
 
             [px] Median residual in dispersion solution fit along x-axis for order 10 & [px] Median residual in dispersion solution fit along y-axis for order 10
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_res_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_res_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_res_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | X RES SD & Y RES SD
             type: info
 
             [px] Std-dev of residual in dispersion solution fit along x-axis for order 10 & [px] Std-dev of residual in dispersion solution fit along y-axis for order 10
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_x_res_sd_order_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_sd_order_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_x_res_sd_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_x_res_sd_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_sd_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_sd_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_x_res_sd_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_sd_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY DIFF MEDIAN & XY DIFF SD
             type: info
 
             [px] Median difference between predicted and observed line positions (XY combined) for order 10 & [px] Std-dev of difference between predicted and observed line positions (XY combined) for order 10
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_diff_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_diff_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_diff_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_xy_diff_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_diff_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_diff_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_diff_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_diff_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | XY RES MEDIAN & XY RES SD
             type: info
 
             [px] Median residual in dispersion solution fit (XY combined) for order 10 & [px] Std-dev of residual in dispersion solution (XY combined) for order 10
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_disp_solution_xy_res_median_order_scat_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_res_median_order_ts_chart']], align='stretch'),mo.vstack([globals()['nir_soxs_disp_solution_xy_res_median_order_ts2_chart']], align='stretch')], widths=[1,2,2]),mo.ui.table(nir_soxs_disp_solution_xy_res_median_order_ts_chart_stats),mo.ui.table(nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab)], align='stretch')], gap=10)}, lazy=False),'soxs-order-centres': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_median_order_scat_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_median_order_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_disp_solution_xy_res_median_order_ts2_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    ),
+                                                                ],
+                                                                widths=[1, 2, 2],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_res_median_order_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                        },
+                                        lazy=False,
+                                    ),
+                                    "soxs-order-centres": mo.ui.tabs(
+                                        {
+                                            "GLOBAL QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | NORDERS
             type: info
 
             Number of order centre traces found
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_order_centres_norders_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_order_centres_norders_global_ts_chart_stats),mo.ui.table(nir_soxs_order_centres_norders_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_order_centres_norders_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_norders_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_norders_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | PSAMP
             type: info
 
             Proportion of samples where a continuum is detected
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_order_centres_psamp_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_order_centres_psamp_global_ts_chart_stats),mo.ui.table(nir_soxs_order_centres_psamp_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_order_centres_psamp_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_psamp_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_psamp_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | SAMPLES NCLIP
             type: info
 
             Number of continuum sample clipped during solution fitting
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_order_centres_samples_nclip_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_order_centres_samples_nclip_global_ts_chart_stats),mo.ui.table(nir_soxs_order_centres_samples_nclip_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_order_centres_samples_nclip_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_samples_nclip_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_samples_nclip_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | SAMPLES NUM
             type: info
 
             Number of samples where a continuum is detected
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_order_centres_samples_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_order_centres_samples_num_global_ts_chart_stats),mo.ui.table(nir_soxs_order_centres_samples_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_order_centres_samples_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_samples_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_samples_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | SAMPLES TOT
             type: info
 
             Total number of samples along orders
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_order_centres_samples_tot_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_order_centres_samples_tot_global_ts_chart_stats),mo.ui.table(nir_soxs_order_centres_samples_tot_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_order_centres_samples_tot_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_samples_tot_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_samples_tot_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | YRESMAX
             type: info
 
             [px] Maximum residual in order centres fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_order_centres_yresmax_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_order_centres_yresmax_global_ts_chart_stats),mo.ui.table(nir_soxs_order_centres_yresmax_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_order_centres_yresmax_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_yresmax_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_yresmax_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | YRESMIN
             type: info
 
             [px] Minimum residual in order centres fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_order_centres_yresmin_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_order_centres_yresmin_global_ts_chart_stats),mo.ui.table(nir_soxs_order_centres_yresmin_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_order_centres_yresmin_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_yresmin_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_yresmin_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | YRESRMS
             type: info
 
             [px] Std-dev of residual order centres fit along y-axis
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_order_centres_yresrms_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_order_centres_yresrms_global_ts_chart_stats),mo.ui.table(nir_soxs_order_centres_yresrms_global_ts_chart_tab)], align='stretch')], gap=10), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False),'soxs-mdark': mo.ui.tabs({'GLOBAL QCs': mo.vstack([mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_order_centres_yresrms_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_yresrms_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_order_centres_yresrms_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                            "ORDER QCs": mo.ui.text(
+                                                "No order QC data available for this recipe."
+                                            ),
+                                        },
+                                        lazy=False,
+                                    ),
+                                    "soxs-mdark": mo.ui.tabs(
+                                        {
+                                            "GLOBAL QCs": mo.vstack(
+                                                [
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | HOTPIX FRAC
             type: info
 
             Fraction of hot pixels
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_mdark_hotpix_frac_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_mdark_hotpix_frac_global_ts_chart_stats),mo.ui.table(nir_soxs_mdark_hotpix_frac_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_mdark_hotpix_frac_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_mdark_hotpix_frac_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_mdark_hotpix_frac_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | HOTPIX NUM
             type: info
 
             Number of hot pixels
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_mdark_hotpix_num_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_mdark_hotpix_num_global_ts_chart_stats),mo.ui.table(nir_soxs_mdark_hotpix_num_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_mdark_hotpix_num_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_mdark_hotpix_num_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_mdark_hotpix_num_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | MDARK MEDIAN
             type: info
 
             [e-] Median flux level of master dark
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_mdark_mdark_median_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_mdark_mdark_median_global_ts_chart_stats),mo.ui.table(nir_soxs_mdark_mdark_median_global_ts_chart_tab)], align='stretch'),mo.vstack([mo.vstack([mo.md(
-        '''
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_mdark_mdark_median_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_mdark_mdark_median_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_mdark_mdark_median_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                    mo.vstack(
+                                                        [
+                                                            mo.vstack(
+                                                                [
+                                                                    mo.md(
+                                                                        """
         /// details | RAW RON
             type: info
 
             [e-] RON in single DARK
         ///
-        ''')], align='stretch'),mo.hstack([mo.vstack([globals()['nir_soxs_mdark_raw_ron_global_ts_chart']], align='stretch')], widths=[1]),mo.ui.table(nir_soxs_mdark_raw_ron_global_ts_chart_stats),mo.ui.table(nir_soxs_mdark_raw_ron_global_ts_chart_tab)], align='stretch')], gap=10), 'ORDER QCs': mo.ui.text("No order QC data available for this recipe.")}, lazy=False)}, lazy=False)}, lazy=False)], align='stretch')], justify='center')
+        """
+                                                                    )
+                                                                ],
+                                                                align="stretch",
+                                                            ),
+                                                            mo.hstack(
+                                                                [
+                                                                    mo.vstack(
+                                                                        [
+                                                                            globals()[
+                                                                                "nir_soxs_mdark_raw_ron_global_ts_chart"
+                                                                            ]
+                                                                        ],
+                                                                        align="stretch",
+                                                                    )
+                                                                ],
+                                                                widths=[1],
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_mdark_raw_ron_global_ts_chart_stats
+                                                            ),
+                                                            mo.ui.table(
+                                                                nir_soxs_mdark_raw_ron_global_ts_chart_tab
+                                                            ),
+                                                        ],
+                                                        align="stretch",
+                                                    ),
+                                                ],
+                                                gap=10,
+                                            ),
+                                            "ORDER QCs": mo.ui.text(
+                                                "No order QC data available for this recipe."
+                                            ),
+                                        },
+                                        lazy=False,
+                                    ),
+                                },
+                                lazy=False,
+                            ),
+                        },
+                        lazy=False,
+                    )
+                ],
+                align="stretch",
+            )
+        ],
+        justify="center",
+    )
     return
 
 
