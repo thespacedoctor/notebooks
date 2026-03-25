@@ -401,7 +401,9 @@ def create_charts(
                 fillOpacity=alt.Fill("product status:N").legend(None).scale(domain=["pass", "fail"], range=[0.75, 0.1]),
                 tooltip=["group", "mjd-obs", "product"],
             )
-        ).add_params(selection1a, selection1b, selection1c, panzoom1)
+            .add_params(selection1a, selection1b, selection1c, panzoom1)
+            .properties(width="container")
+        )
 
         selection2a = alt.selection_point(
             fields=["group"],
@@ -454,7 +456,9 @@ def create_charts(
                 fillOpacity=alt.Fill("product status:N").legend(None).scale(domain=["pass", "fail"], range=[0.75, 0.1]),
                 tooltip=["group", "mjd-obs", "product"],
             )
-        ).add_params(selection2a, selection2b, selection2c, panzoom2)
+            .add_params(selection2a, selection2b, selection2c, panzoom2)
+            .properties(width="container")
+        )
 
         if bounds and bounds2:
             scatter_chart = alt.layer(
@@ -550,6 +554,7 @@ def create_charts(
             tooltip=["group", "mjd-obs", "product"],
         )
         .add_params(selection3a, selection3b, selection3c, panzoom3)
+        .properties(width="container")
     )
 
     if bounds:
