@@ -107,8 +107,6 @@ def create_charts(
         "STRUCTX": "STRUCTY",
         "X DIFF MEDIAN": "Y DIFF MEDIAN",
         "X DIFF SD": "Y DIFF SD",
-        "X RES MAX": "Y RES MAX",
-        "X RES MIN": "Y RES MIN",
         "R PIN MEDIAN": "R PIN SD",
         "FWHM PIN MEDIAN": "FWHM PIN SD",
         "XY RES MAX": "XY RES MIN",
@@ -118,7 +116,9 @@ def create_charts(
         "XY RES MEDIAN": "XY RES SD",
     }
 
-    if not xaxis and qcName in opposites.values():
+    # REVERSE THE DICTIONARY TO CHECK IF THE QC NAME IS AN ANTI-QC
+    opposites2 = {v: k for k, v in opposites.items()}
+    if not xaxis and qcName in opposites.values() and opposites2[qcName] in recipeDF:
         return None, None, None, None
 
     if xaxis:
@@ -181,8 +181,8 @@ def create_charts(
 
     if qcName in opposites.keys() and opposites[qcName] in recipeDF:
         antiQcName = opposites[qcName]
-    elif qcName in opposites.values():
-        antiQcName = next(key for key, value in opposites.items() if value == qcName)
+    # elif qcName in opposites.values():
+    #     antiQcName = next(key for key, value in opposites.items() if value == qcName)
     elif xaxis:
         antiQcName = xaxis
     else:

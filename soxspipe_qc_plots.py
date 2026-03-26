@@ -617,10 +617,10 @@ def _():
 
 @app.function
 def qc_block(row):
-    print(
-        f"            qc_block {row.uuid}",
-        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
-    )
+    # print(
+    #     f"            qc_block {row.uuid}",
+    #     datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
+    # )
 
     # Precompute values
 
@@ -718,10 +718,10 @@ def qc_block(row):
 
 @app.function
 def build_qc_section(df):
-    print(
-        "        build_qc_section",
-        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
-    )
+    # print(
+    #     "        build_qc_section",
+    #     datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
+    # )
 
     # FILTER BY UPDATE COLUMN - use polars filtering
     to_update_df = df.filter(pl.col("update") != 0)
@@ -780,10 +780,10 @@ def build_qc_section(df):
 
 @app.function
 def build_recipe_tabs(df, arm):
-    print(
-        "    build_recipe_tabs",
-        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
-    )
+    # print(
+    #     "    build_recipe_tabs",
+    #     datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
+    # )
 
     tabs = {}
 
@@ -811,10 +811,10 @@ def build_recipe_tabs(df, arm):
 
 @app.function
 def build_arm_tabs(df):
-    print(
-        "build_arm_tabs",
-        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
-    )
+    # print(
+    #     "build_arm_tabs",
+    #     datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
+    # )
 
     tabs = {}
     for arm, idf in df.sort("arm").group_by("arm"):
