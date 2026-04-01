@@ -1,7 +1,11 @@
+# /// script
+# requires-python = ">=3.14"
+# dependencies = []
+# ///
 import marimo
 
-__generated_with = "0.21.1"
-app = marimo.App(width="full", sql_output="pandas")
+__generated_with = "0.22.0"
+app = marimo.App(width="full", app_title="SOXS QCs", sql_output="pandas")
 
 with app.setup:
     import marimo as mo
@@ -35,7 +39,9 @@ with app.setup:
 
 @app.cell
 def _():
+    mo.md(r"""
     # SOXS QUALITY CONTROL
+    """)
     return
 
 
@@ -44,7 +50,8 @@ def _():
     qcDFPandas = mo.sql(
         f"""
         -- `afc1 pos1`,`afc1 pos2`,`afc2 pos1`,`afc2 pos2`
-        select `eso seq arm`, `qc_name`, `qc_value`, `qc_value_min`, `qc_value_max`, `qc_order`,  `qc_unit`, `soxspipe_recipe`, `mjd-obs`, `qc_flag`, `status` as `product status`, `qc_comment`, `file`  as 'product', `binning`, `slit`, `exptime`, `rospeed`, `nir temp k`,`vis temp c`,`absrot`, `cp temp c`   from quality_control_plus where soxspipe_recipe in ('soxs-nod-std');
+        -- where soxspipe_recipe in ('soxs-mbias', 'soxs-mdark', 'soxs-disp-solution') 
+        select `eso seq arm`, `qc_name`, `qc_value`, `qc_value_min`, `qc_value_max`, `qc_order`,  `qc_unit`, `soxspipe_recipe`, `recipe_order`, `mjd-obs`, `qc_flag`, `status` as `product status`, `qc_comment`, `file`  as 'product', `binning`, `slit`, `exptime`, `rospeed`, `nir temp k`,`vis temp c`,`absrot`, `cp temp c`, `gain`  from quality_control_plus order by `recipe_order`;
         """,
         output=False,
         engine=engine
@@ -54,45 +61,41 @@ def _():
 
 @app.cell
 def _():
-    ## CLEAN UP THE DATA BEFORE PROCESSING
+    callout = mo.callout("Click and drag on the plots, or click on a legend key, to select data-points. Selected points will appear in the table below the plots.\nHold down ⌘ or ⌃ while using the mouse to pan and zoom.", kind="info")
+    mo.vstack([callout], align="stretch", gap=0)
     return
 
 
 @app.cell
 def _(qcDFPandas):
-    # CLEAN VALUES
+    refreshTime = datetime.now(timezone.utc)
+
+    ## CLEAN UP THE DATA BEFORE PROCESSING
     qcDF = pl.from_pandas(qcDFPandas)
+
+    # REPLACE "nan" STRINGS WITH NULLS IN THE "qc_value" COLUMN
     qcDF = qcDF.with_columns(
-        pl.when(pl.col("qc_value") == "nan")
-        .then(None)
-        .otherwise(pl.col("qc_value"))
-        .alias("qc_value")
+        pl.when(pl.col("qc_value") == "nan").then(None).otherwise(pl.col("qc_value")).alias("qc_value")
     )
 
+    # DROP ROWS WHERE "qc_value" IS NULL
     qcDF = qcDF.drop_nulls(subset=["qc_value"])
 
     # REPLACE ALL NULLS WITH "" FOR STRING COLUMNS
     string_cols = [c for c, dt in qcDF.schema.items() if dt == pl.Utf8]
     if string_cols:
-        qcDF = qcDF.with_columns(
-            [pl.col(c).fill_null("").alias(c) for c in string_cols]
-        )
+        qcDF = qcDF.with_columns([pl.col(c).fill_null("").alias(c) for c in string_cols])
 
+    # REPLACE NULLS IN "slit" COLUMN WITH "" IF THE VALUE IS NULL OR IN ["PINHOLE", "MULTIPINHOLE", "BLANK"]
     qcDF = qcDF.with_columns(
-        pl.when(
-            pl.col("slit").is_null()
-            | pl.col("slit").is_in(["PINHOLE", "MULTIPINHOLE", "BLANK"])
-        )
+        pl.when(pl.col("slit").is_null() | pl.col("slit").is_in(["PINHOLE", "MULTIPINHOLE", "BLANK"]))
         .then(pl.lit(""))
         .otherwise(pl.col("slit"))
         .alias("slit")
     )
 
+    # CAST THE RELEVANT COLUMNS TO FLOAT64 (SOME ARE STRINGS)
     for c in [
-        # "afc1 pos1",
-        # "afc1 pos2",
-        # "afc2 pos1",
-        # "afc2 pos2",
         "nir temp k",
         "vis temp c",
         "absrot",
@@ -100,13 +103,10 @@ def _(qcDFPandas):
         "qc_value",
         "qc_value_min",
         "qc_value_max",
+        "recipe_order",
     ]:
-        qcDF = qcDF.with_columns(
-            pl.col(c).cast(pl.Float64, strict=False).round(3).alias(c)
-        )
-
-    # mo.ui.table(qcDF.head(10))
-    return (qcDF,)
+        qcDF = qcDF.with_columns(pl.col(c).cast(pl.Float64, strict=False).alias(c))
+    return qcDF, refreshTime
 
 
 @app.cell
@@ -125,21 +125,16 @@ def _():
 def _(qcDF):
     # BUILD ALL THE DATAFRAMES NEEDED FOR THE PLOTS (Polars-only)
 
-    uniqueArms = (
-        qcDF.select(pl.col("eso seq arm").drop_nulls().unique().sort())
-        .to_series()
-        .to_list()
-    )
+    uniqueArms = qcDF.select(pl.col("eso seq arm").drop_nulls().unique().sort()).to_series().to_list()
 
+    # CREATE A DICTIONARY TO HOLD THE DATAFRAMES FOR EACH ARM
     armDFs = {}
 
     for arm in uniqueArms:
         arm_str = str(arm)
         is_nir = arm_str.upper() == "NIR"
 
-        df_arm = qcDF.filter(pl.col("eso seq arm") == arm).with_columns(
-            pl.lit("").alias("group")
-        )
+        df_arm = qcDF.filter(pl.col("eso seq arm") == arm).with_columns(pl.lit("").alias("group"))
 
         if not is_nir:
             group_expr = (
@@ -149,23 +144,14 @@ def _(qcDF):
                 + pl.when(pl.col("binning").is_not_null())
                 .then(pl.lit(" bin") + pl.col("binning").cast(pl.Utf8))
                 .otherwise(pl.lit(""))
-                + pl.when(
-                    pl.col("slit").is_not_null()
-                    & (pl.col("slit").cast(pl.Utf8) != "")
-                )
+                + pl.when(pl.col("slit").is_not_null() & (pl.col("slit").cast(pl.Utf8) != ""))
                 .then(pl.lit(" ") + pl.col("slit").cast(pl.Utf8))
                 .otherwise(pl.lit(""))
             )
         else:
             group_expr = (
                 pl.when(pl.col("soxspipe_recipe") == "soxs-mdark")
-                .then(
-                    pl.lit(" exp")
-                    + pl.col("exptime")
-                    .cast(pl.Int64, strict=False)
-                    .cast(pl.Utf8)
-                    .str.zfill(4)
-                )
+                .then(pl.lit(" exp") + pl.col("exptime").cast(pl.Int64, strict=False).cast(pl.Utf8).str.zfill(4))
                 .otherwise(pl.lit(""))
             )
 
@@ -179,7 +165,6 @@ def _(qcDF):
             )
             .sort("group")
         )
-
         armDFs[arm_str] = df_arm
     return armDFs, uniqueArms
 
@@ -196,10 +181,7 @@ def _(armDFs, uniqueArms):
     arm_recipe_dfs = {
         arm: {
             recipe: armDFs[arm].filter(pl.col("soxspipe_recipe") == recipe)
-            for recipe in armDFs[arm]
-            .select(pl.col("soxspipe_recipe").unique().sort())
-            .to_series()
-            .to_list()
+            for recipe in armDFs[arm].select(pl.col("soxspipe_recipe").unique()).to_series().to_list()
         }
         for arm in uniqueArms
     }
@@ -214,12 +196,8 @@ def _():
 
 @app.cell
 def _(arm_recipe_dfs, uniqueArms):
-    # GLOBAL AND ORDER DATAFRAMES
     arm_recipe_global_dfs = {
-        arm: {
-            recipe: arm_recipe_dfs[arm][recipe].filter(pl.col("qc_order") == "-1")
-            for recipe in arm_recipe_dfs[arm]
-        }
+        arm: {recipe: arm_recipe_dfs[arm][recipe].filter(pl.col("qc_order") == "-1") for recipe in arm_recipe_dfs[arm]}
         for arm in uniqueArms
     }
     return (arm_recipe_global_dfs,)
@@ -234,10 +212,7 @@ def _():
 @app.cell
 def _(arm_recipe_dfs):
     arm_recipe_order_dfs = {
-        arm: {
-            recipe: recipe_df.filter(pl.col("qc_order") != "-1")
-            for recipe, recipe_df in recipe_dfs.items()
-        }
+        arm: {recipe: recipe_df.filter(pl.col("qc_order") != "-1") for recipe, recipe_df in recipe_dfs.items()}
         for arm, recipe_dfs in arm_recipe_dfs.items()
     }
     return (arm_recipe_order_dfs,)
@@ -252,43 +227,28 @@ def _():
 @app.cell
 def _(arm_recipe_global_dfs):
     # SPLIT BY QC_NAME (Polars-only, reusable)
-
-    EXCLUDED_QC_NAMES = {
-        "X RES MIN",
-        "Y RES MIN",
-        "DETLINES TOT",
-        "SAMPLES TOT",
-        "NORDERS",
-    }
-
-
     def split_by_qc_name(
-        arm_recipe_dfs: dict, debug_limit: int, excluded: set[str]
+        arm_recipe_dfs: dict,
+        debug_limit: int,
     ):
         return {
             arm: {
                 recipe: {
                     qc_name: recipe_df.filter(pl.col("qc_name") == qc_name)
                     for qc_name in (
-                        recipe_df.select(
-                            pl.col("qc_name").drop_nulls().unique().sort()
-                        )
+                        recipe_df.select(pl.col("qc_name").drop_nulls().unique().sort())
                         .to_series()
                         .head(debug_limit)
                         .to_list()
                     )
-                    if qc_name not in excluded
                 }
                 for recipe, recipe_df in recipe_map.items()
             }
             for arm, recipe_map in arm_recipe_dfs.items()
         }
 
-
-    arm_recipe_global_qc_dfs = split_by_qc_name(
-        arm_recipe_global_dfs, debugLimit, EXCLUDED_QC_NAMES
-    )
-    return EXCLUDED_QC_NAMES, arm_recipe_global_qc_dfs, split_by_qc_name
+    arm_recipe_global_qc_dfs = split_by_qc_name(arm_recipe_global_dfs, debugLimit)
+    return arm_recipe_global_qc_dfs, split_by_qc_name
 
 
 @app.cell
@@ -298,13 +258,9 @@ def _():
 
 
 @app.cell
-def _(EXCLUDED_QC_NAMES, arm_recipe_order_dfs, split_by_qc_name):
+def _(arm_recipe_order_dfs, split_by_qc_name):
     # QCs ORDERS (Polars-only, reusable)
-    arm_recipe_order_qc_dfs = split_by_qc_name(
-        arm_recipe_order_dfs,
-        debugLimit,
-        EXCLUDED_QC_NAMES,
-    )
+    arm_recipe_order_qc_dfs = split_by_qc_name(arm_recipe_order_dfs, debugLimit)
     return (arm_recipe_order_qc_dfs,)
 
 
@@ -321,10 +277,7 @@ def _(arm_recipe_global_qc_dfs):
             for recipe, recipeDFList in armDFList.items():
                 globals()[f"{arm}_{recipe}_global_dataframe_list"] = recipeDFList
                 for qcName, qcNameDF in recipeDFList.items():
-                    globals()[f"{arm}_{recipe}_{qcName}_global_dataframe"] = (
-                        qcNameDF
-                    )
-
+                    globals()[f"{arm}_{recipe}_{qcName}_global_dataframe"] = qcNameDF
 
     _()
     return
@@ -337,10 +290,7 @@ def _(arm_recipe_order_qc_dfs):
             for recipe, recipeDFList in armDFList.items():
                 globals()[f"{arm}_{recipe}_order_dataframe_list"] = recipeDFList
                 for qcName, qcNameDF in recipeDFList.items():
-                    globals()[f"{arm}_{recipe}_{qcName}_order_dataframe"] = (
-                        qcNameDF
-                    )
-
+                    globals()[f"{arm}_{recipe}_{qcName}_order_dataframe"] = qcNameDF
 
     _()
     return
@@ -359,22 +309,15 @@ def all_charts_to_global_namespace(allDFs, level):
     for arm, armDFList in allDFs.items():
         for recipe, recipeDFList in armDFList.items():
             for qcName, _ in recipeDFList.items():
-                qcNameDF = globals()[
-                    f"{arm}_{recipe}_{qcName}_{level}_dataframe"
-                ]
-                nameTS = (
-                    f"{arm}_{recipe}_{qcName}_{level}_ts_chart".lower()
-                    .replace(" ", "_")
-                    .replace("-", "_")
-                )
+                qcNameDF = globals()[f"{arm}_{recipe}_{qcName}_{level}_dataframe"]
+                nameTS = f"{arm}_{recipe}_{qcName}_{level}_ts_chart".lower().replace(" ", "_").replace("-", "_")
                 nameScat = nameTS.replace("_ts_chart", "_scat_chart")
                 nameTS2 = nameTS.replace("_ts_chart", "_ts2_chart")
 
+                skip = False
+
                 if f"{nameTS}" not in globals():
-                    print(nameTS)
-                    globals()[f"{nameTS}_stats"], median, std, minn, maxx = (
-                        get_qc_stats(qcNameDF)
-                    )
+                    globals()[f"{nameTS}_stats"], median, std, minn, maxx = get_qc_stats(qcNameDF)
 
                     (
                         globals()[nameTS],
@@ -392,67 +335,69 @@ def all_charts_to_global_namespace(allDFs, level):
                     if globals()[nameTS] is not None:
                         dataTable = globals()[nameTS].data
                     else:
-                        continue
+                        skip = True
 
                 # ALL NONES RETURNED - 'OPPOSITE' CHART CREATED
                 elif globals()[nameTS] is None:
-                    continue
+                    skip = True
                 else:
                     dataTable = globals()[f"{nameTS}_tab"]
 
-                if globals()[nameScat] is not None:
+                if not skip and globals()[nameScat] is not None:
                     prints = f"""
-if (len({nameTS}.value) and not {nameTS}.value.equals({nameTS}_tab)) or (len({nameScat}.value) and not {nameScat}.value.equals({nameTS}_tab)) or (len({nameTS2}.value) and not {nameTS2}.value.equals({nameTS}_tab)):
+if "{nameTS}" in globals() and ((len({nameTS}.value) and not {nameTS}.value.equals({nameTS}_tab)) or (len({nameScat}.value) and not {nameScat}.value.equals({nameTS}_tab)) or (len({nameTS2}.value) and not {nameTS2}.value.equals({nameTS}_tab))):
     update_uuid = "{nameTS}"
                     """
-                else:
+                elif not skip:
                     prints = f"""
-if len({nameTS}.value) and not {nameTS}.value.equals({nameTS}_tab):
+if "{nameTS}" in globals() and len({nameTS}.value) and not {nameTS}.value.equals({nameTS}_tab):
     update_uuid = "{nameTS}"
                     """
 
-                registryItem = {
-                    "uuid": nameTS,
-                    "arm": arm,
-                    "recipe": recipe,
-                    "qcName": qcName,
-                    "level": level,
-                    "title": qcName + " (time-series)",
-                    "charts": [nameTS, nameScat, nameTS2],
-                    "tables": [f"{nameTS}_stats", f"{nameTS}_tab"],
-                    "prints": prints,
-                    "update": 1,
-                    "qcBlock": f"{nameTS}_qcblock",
-                }
+                if not skip:
+                    registryItem = {
+                        "uuid": nameTS,
+                        "arm": arm,
+                        "recipe": recipe,
+                        "qcName": qcName,
+                        "level": level,
+                        "title": qcName + " (time-series)",
+                        "charts": [nameTS, nameScat, nameTS2],
+                        "tables": [f"{nameTS}_stats", f"{nameTS}_tab"],
+                        "prints": prints,
+                        "update": 1,
+                        "qcBlock": f"{nameTS}_qcblock",
+                        "recipe_order": (
+                            qcNameDF.select(pl.col("recipe_order")).item(0, 0)
+                            if "recipe_order" in qcNameDF.columns
+                            else None
+                        ),
+                    }
 
-                comment = (
-                    qcNameDF.select(pl.col("qc_comment")).item(0, 0)
-                    if "qc_comment" in qcNameDF.columns
-                    else ""
-                )
+                    comment = (
+                        qcNameDF.select(pl.col("qc_comment")).item(0, 0) if "qc_comment" in qcNameDF.columns else ""
+                    )
 
-                antiQc = globals()[f"{nameTS}_antiqc"]
+                    antiQc = globals()[f"{nameTS}_antiqc"]
 
-                if antiQc:
-                    title = f"{qcName} + {antiQc['name']} (time-series)"
-                    comment += f" &  {antiQc['comment']}"
-                else:
-                    title = qcName + " (time-series)"
+                    if antiQc:
+                        title = f"{qcName} + {antiQc['name']} (time-series)"
+                        comment += f" &  {antiQc['comment']}"
+                    else:
+                        title = qcName + " (time-series)"
 
-                registryItem["title"] = title
-                registryItem["desc"] = comment
-                registryItems[nameTS] = registryItem
+                    registryItem["title"] = title
+                    registryItem["desc"] = comment
+                    registryItems[nameTS] = registryItem
 
                 extraPlots = {}
-                if qcName not in ("CPATH TEMP", "DETECTOR TEMP"):
+                if qcName  in ("MASTER RON", "RAW RON","HOTPIX FRAC","MDARK MEDIAN","DETLINES FRAC", "FWHM PIN MEDIAN", "FWHM PIN SD", "R PIN MEDIAN", "R PIN SD", "X DIFF MEDIAN", "X DIFF SD", "Y DIFF MEDIAN", "Y DIFF SD","XY DIFF MEDIAN", "XY DIFF SD", "ORDEXP90", "COLDPIX FRAC","GOODLINES FRAC", "BADPIX FRAC", "EFF MEDIAN", "INNER ORDER PIX SUM", "SAMPLES CLIP FRAC", "SNR MEDIAN"):
                     if arm == "VIS":
                         allExtras = ["vis temp c", "cp temp c"]
                     if arm == "NIR":
                         allExtras = ["nir temp k", "cp temp c"]
                     for ii, ep in enumerate(allExtras):
-                        nameEP = nameTS.replace(
-                            "_ts_chart", f"_extra_chart{ii:02d}"
-                        )
+                        nameEP = nameTS.replace("_ts_chart", f"_extra_chart{ii:02d}")
                         if f"{nameEP}" not in globals():
                             (
                                 globals()[nameEP],
@@ -485,9 +430,14 @@ if len({nameTS}.value) and not {nameTS}.value.equals({nameTS}_tab):
                     one = list(extraPlots.keys())[0]
                     two = list(extraPlots.keys())[1]
                     prints = f"""
-if (len({one}.value) and not {one}.value.equals({uuid}_tab)) or (len({two}.value) and not {two}.value.equals({uuid}_tab)):
+if "{one}" in globals() and ((len({one}.value) and not {one}.value.equals({uuid}_tab)) or (len({two}.value) and not {two}.value.equals({uuid}_tab))):
     update_uuid = "{uuid}"
                     """
+
+                    comment = (
+                        qcNameDF.select(pl.col("qc_comment")).item(0, 0) if "qc_comment" in qcNameDF.columns else ""
+                    )
+
 
                     registryItem = {
                         "uuid": uuid,
@@ -499,8 +449,14 @@ if (len({one}.value) and not {one}.value.equals({uuid}_tab)) or (len({two}.value
                         "charts": [one, two],
                         "tables": [f"{nameTS}_stats", f"{nameEP}_tab"],
                         "prints": prints,
+                        "desc": comment,
                         "update": 1,
                         "qcBlock": f"{nameEP}_qcblock",
+                        "recipe_order": (
+                            qcNameDF.select(pl.col("recipe_order")).item(0, 0)
+                            if "recipe_order" in qcNameDF.columns
+                            else None
+                        ),
                     }
                     registryItems[uuid] = registryItem
 
@@ -520,11 +476,7 @@ def all_chart_tables_to_global_namespace(allDFs, level):
     for arm, armDFList in allDFs.items():
         for recipe, recipeDFList in armDFList.items():
             for qcName, _ in recipeDFList.items():
-                nameTS = (
-                    f"{arm}_{recipe}_{qcName}_{level}_ts_chart".lower()
-                    .replace(" ", "_")
-                    .replace("-", "_")
-                )
+                nameTS = f"{arm}_{recipe}_{qcName}_{level}_ts_chart".lower().replace(" ", "_").replace("-", "_")
                 nameScat = nameTS.replace("_ts_chart", "_scat_chart")
                 nameTS2 = nameTS.replace("_ts_chart", "_ts2_chart")
                 explot = nameTS.replace("_ts_chart", "_extra_chart")
@@ -537,13 +489,9 @@ def all_chart_tables_to_global_namespace(allDFs, level):
 
                 if len(globals()[nameTS].value):
                     globals()[f"{nameTS}_tab"] = globals()[nameTS].value
-                elif globals()[nameScat] is not None and len(
-                    globals()[nameScat].value
-                ):
+                elif globals()[nameScat] is not None and len(globals()[nameScat].value):
                     globals()[f"{nameTS}_tab"] = globals()[nameScat].value
-                elif globals()[nameTS2] is not None and len(
-                    globals()[nameTS2].value
-                ):
+                elif globals()[nameTS2] is not None and len(globals()[nameTS2].value):
                     globals()[f"{nameTS}_tab"] = globals()[nameTS2].value
                 else:
                     globals()[f"{nameTS}_tab"] = globals()[nameTS].data
@@ -568,12 +516,8 @@ def _(arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs):
 
 @app.cell
 def _(arm_recipe_global_qc_dfs, arm_recipe_order_qc_dfs):
-    registryItems1 = all_charts_to_global_namespace(
-        arm_recipe_global_qc_dfs, "global"
-    )
-    registryItems2 = all_charts_to_global_namespace(
-        arm_recipe_order_qc_dfs, "order"
-    )
+    registryItems1 = all_charts_to_global_namespace(arm_recipe_global_qc_dfs, "global")
+    registryItems2 = all_charts_to_global_namespace(arm_recipe_order_qc_dfs, "order")
     registryItems = {**registryItems1, **registryItems2}
     return (registryItems,)
 
@@ -586,16 +530,24 @@ def _(registryItems):
 
     extraPrints = ("").join(tmpDF["prints"].to_list())
     buildCommand = """
-    globals()["qc_registry"] = globals()["qc_registry"].with_columns(
-        pl.when(pl.col("uuid") == update_uuid)
-        .then(random.randint(1, 100000))
-        .otherwise(pl.col("update"))
-        .alias("update")
-    )
+    timeDiff = (datetime.now(timezone.utc) - refreshTime).total_seconds()
+
+    reload = False
+    if update_uuid or timeDiff < 300:
+        # print(timeDiff)
+        globals()["qc_registry"] = globals()["qc_registry"].with_columns(
+            pl.when(pl.col("uuid") == update_uuid)
+            .then(random.randint(1, 100000))
+            .otherwise(pl.col("update"))
+            .alias("update")
+        )
+        reload = True
 
     mo.hstack(
-        [build_arm_tabs(qc_registry)],
+        [build_arm_tabs(qc_registry, reload=reload)],
         justify="center",
+        align="stretch",
+        widths=[1],
     )
     """
     # mo.ui.text_area("update_uuid = False\n\n" + extraPrints + buildCommand)
@@ -631,17 +583,9 @@ def qc_block(row):
         nameEC00_value = globals().get(nameEC00)
         nameEC01_value = globals().get(nameEC01)
         currentValue = globals().get(f"{nameEC}_tab")
-        if (
-            nameEC00_value is not None
-            and len(nameEC00_value.value)
-            and not nameEC00_value.value.equals(currentValue)
-        ):
+        if nameEC00_value is not None and len(nameEC00_value.value) and not nameEC00_value.value.equals(currentValue):
             globals()[f"{nameEC}_tab"] = nameEC00_value.value
-        elif (
-            nameEC01_value is not None
-            and len(nameEC01_value.value)
-            and not nameEC01_value.value.equals(currentValue)
-        ):
+        elif nameEC01_value is not None and len(nameEC01_value.value) and not nameEC01_value.value.equals(currentValue):
             globals()[f"{nameEC}_tab"] = nameEC01_value.value
         else:
             globals()[f"{nameEC}_tab"] = nameEC00_value.data
@@ -654,39 +598,34 @@ def qc_block(row):
         nameScat_value = globals().get(nameScat)
         nameTS2_value = globals().get(nameTS2)
         currentValue = globals().get(f"{nameTS}_tab")
-        if (
-            nameTS_value is not None
-            and len(nameTS_value.value)
-            and not nameTS_value.value.equals(currentValue)
-        ):
+        if nameTS_value is not None and len(nameTS_value.value) and not nameTS_value.value.equals(currentValue):
             globals()[f"{nameTS}_tab"] = nameTS_value.value
-        elif (
-            nameScat_value is not None
-            and len(nameScat_value.value)
-            and not nameScat_value.value.equals(currentValue)
-        ):
+        elif nameScat_value is not None and len(nameScat_value.value) and not nameScat_value.value.equals(currentValue):
             globals()[f"{nameTS}_tab"] = nameScat_value.value
-        elif (
-            nameTS2_value is not None
-            and len(nameTS2_value.value)
-            and not nameTS2_value.value.equals(currentValue)
-        ):
+        elif nameTS2_value is not None and len(nameTS2_value.value) and not nameTS2_value.value.equals(currentValue):
             globals()[f"{nameTS}_tab"] = nameTS2_value.value
         else:
             globals()[f"{nameTS}_tab"] = nameTS_value.data
-        row.tables = [globals()[row.tables[0]], globals()[f"{nameTS}_tab"]]
+
+        col2 = globals()[f"{nameTS}_tab"].columns
+        col2 = [c for c in col2 if c not in ("recipe_order", "group")]
+
+        row.tables = [globals()[row.tables[0]], globals()[f"{nameTS}_tab"][col2]]
 
     # Update row tables
 
     row.update = 0
 
     # Precompute widths
-    widths = [1] if len(row.charts) == 1 else [1, 2, 2]
+    if len(row.charts) == 1:
+        widths = [1]
+    elif len(row.charts) == 2:
+        widths = [1, 1]
+    else:
+        widths = [3, 2, 3]
 
     # Optimise vstack and hstack
-    valid_charts = [
-        globals()[c] for c in row.charts if globals().get(c) is not None
-    ]
+    valid_charts = [globals()[c] for c in row.charts if globals().get(c) is not None]
     chart_stacks = [mo.vstack([chart]) for chart in valid_charts]
 
     mdBlock = mo.md(
@@ -701,16 +640,10 @@ def qc_block(row):
 
     chartBlock = mo.hstack(chart_stacks, widths=widths)
     tableBlock = [
-        mo.ui.table(
-            t.with_columns(
-                (sc.by_dtype(pl.Float32) | sc.by_dtype(pl.Float64)).round(3)
-            )
-        )
+        mo.ui.table(t.with_columns((sc.by_dtype(pl.Float32) | sc.by_dtype(pl.Float64)).round(3)), selection=None)
         for t in row.tables
     ]
-    globals()[f"{row.uuid}_qcblock"] = mo.vstack(
-        [mdBlock, chartBlock] + tableBlock, align="stretch"
-    )
+    globals()[f"{row.uuid}_qcblock"] = mo.vstack([mdBlock, chartBlock] + tableBlock, align="stretch")
     row.qcBlock = f"{row.uuid}_qcblock"
 
     return row
@@ -726,21 +659,16 @@ def build_qc_section(df):
     # FILTER BY UPDATE COLUMN - use polars filtering
     to_update_df = df.filter(pl.col("update") != 0)
     if len(to_update_df) == 0:
-        qcBlocks = df["qcBlock"].to_list()
+        qcBlocks = df.sort("qcName")["qcBlock"].to_list()
         # print("        NO QC BLOCKS TO UPDATE")
     else:
         from types import SimpleNamespace
 
         # Process only rows that need updating
-        updated_rows = [
-            vars(qc_block(SimpleNamespace(**row)))
-            for row in to_update_df.iter_rows(named=True)
-        ]
+        updated_rows = [vars(qc_block(SimpleNamespace(**row))) for row in to_update_df.iter_rows(named=True)]
 
         # Update the dataframe with new qcBlocks and reset update flag
-        update_indices = to_update_df.with_row_index("__idx__")[
-            "__idx__"
-        ].to_list()
+        update_indices = to_update_df.with_row_index("__idx__")["__idx__"].to_list()
 
         # Reconstruct the dataframe with updates
         for i, row in zip(update_indices, updated_rows):
@@ -760,14 +688,11 @@ def build_qc_section(df):
                     .alias("qcBlock")
                 )
                 .with_columns(
-                    pl.when(pl.col("uuid") == row["uuid"])
-                    .then(pl.lit(0))
-                    .otherwise(pl.col("update"))
-                    .alias("update")
+                    pl.when(pl.col("uuid") == row["uuid"]).then(pl.lit(0)).otherwise(pl.col("update")).alias("update")
                 )
             )
 
-        qcBlocks = df["qcBlock"].to_list()
+        qcBlocks = df.sort("qcName")["qcBlock"].to_list()
 
     qcBlocks = [globals()[qc] for qc in qcBlocks]
 
@@ -787,22 +712,17 @@ def build_recipe_tabs(df, arm):
 
     tabs = {}
 
-    for recipe, rdf in df.sort("recipe").group_by("recipe"):
+    for recipe, rdf in df.sort("recipe_order").group_by("recipe", maintain_order=True):
+
         level_tabs = {}
         to_update_df = rdf.filter(pl.col("update") != 0)
         if len(to_update_df) != 0:
             for level, ldf in rdf.sort("level").group_by("level"):
                 to_update_df = ldf.filter(pl.col("update") != 0)
                 if len(to_update_df) != 0:
-                    globals()[f"{arm}_{recipe}_{level}_tab"] = (
-                        build_qc_section(ldf)
-                    )
-                level_tabs[f"{level[0]} QCs"] = globals()[
-                    f"{arm}_{recipe}_{level}_tab"
-                ]
-            globals()[f"{arm}_{recipe}_tab"] = mo.ui.tabs(
-                level_tabs, lazy=False
-            )
+                    globals()[f"{arm}_{recipe}_{level}_tab"] = build_qc_section(ldf)
+                level_tabs[f"{level[0]} QCs"] = globals()[f"{arm}_{recipe}_{level}_tab"]
+            globals()[f"{arm}_{recipe}_tab"] = mo.ui.tabs(level_tabs, lazy=False)
 
         tabs[recipe[0]] = globals()[f"{arm}_{recipe}_tab"]
 
@@ -810,14 +730,15 @@ def build_recipe_tabs(df, arm):
 
 
 @app.function
-def build_arm_tabs(df):
+def build_arm_tabs(df, reload):
+    mo.stop(not reload, "No updates needed, skipping build_arm_tabs")
     # print(
     #     "build_arm_tabs",
     #     datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4],
     # )
 
     tabs = {}
-    for arm, idf in df.sort("arm").group_by("arm"):
+    for arm, idf in df.sort(["arm", "recipe_order"], descending=[True, False]).group_by("arm"):
         # FILTER BY UPDATE COLUMN - use polars filtering
         to_update_df = idf.filter(pl.col("update") != 0)
         if len(to_update_df) != 0:
@@ -829,263 +750,1578 @@ def build_arm_tabs(df):
 
 @app.cell
 def _(
-    nir_soxs_nod_std_badpix_frac_global_extra_chart00,
-    nir_soxs_nod_std_badpix_frac_global_extra_chart01,
-    nir_soxs_nod_std_badpix_frac_global_extra_chart_tab,
+    nir_soxs_disp_solution_cpath_temp_global_ts_chart,
+    nir_soxs_disp_solution_cpath_temp_global_ts_chart_tab,
+    nir_soxs_disp_solution_detector_temp_global_ts_chart,
+    nir_soxs_disp_solution_detector_temp_global_ts_chart_tab,
+    nir_soxs_disp_solution_detlines_frac_global_extra_chart00,
+    nir_soxs_disp_solution_detlines_frac_global_extra_chart01,
+    nir_soxs_disp_solution_detlines_frac_global_extra_chart_tab,
+    nir_soxs_disp_solution_detlines_frac_global_ts_chart,
+    nir_soxs_disp_solution_detlines_frac_global_ts_chart_tab,
+    nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart00,
+    nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart01,
+    nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart_tab,
+    nir_soxs_disp_solution_fwhm_pin_median_global_scat_chart,
+    nir_soxs_disp_solution_fwhm_pin_median_global_ts2_chart,
+    nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart,
+    nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab,
+    nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart00,
+    nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart01,
+    nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart_tab,
+    nir_soxs_disp_solution_fwhm_pin_median_order_scat_chart,
+    nir_soxs_disp_solution_fwhm_pin_median_order_ts2_chart,
+    nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart,
+    nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab,
+    nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart00,
+    nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart01,
+    nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart_tab,
+    nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart00,
+    nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart01,
+    nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart_tab,
+    nir_soxs_disp_solution_r_pin_median_global_extra_chart00,
+    nir_soxs_disp_solution_r_pin_median_global_extra_chart01,
+    nir_soxs_disp_solution_r_pin_median_global_extra_chart_tab,
+    nir_soxs_disp_solution_r_pin_median_global_scat_chart,
+    nir_soxs_disp_solution_r_pin_median_global_ts2_chart,
+    nir_soxs_disp_solution_r_pin_median_global_ts_chart,
+    nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab,
+    nir_soxs_disp_solution_r_pin_median_order_extra_chart00,
+    nir_soxs_disp_solution_r_pin_median_order_extra_chart01,
+    nir_soxs_disp_solution_r_pin_median_order_extra_chart_tab,
+    nir_soxs_disp_solution_r_pin_median_order_scat_chart,
+    nir_soxs_disp_solution_r_pin_median_order_ts2_chart,
+    nir_soxs_disp_solution_r_pin_median_order_ts_chart,
+    nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab,
+    nir_soxs_disp_solution_r_pin_sd_global_extra_chart00,
+    nir_soxs_disp_solution_r_pin_sd_global_extra_chart01,
+    nir_soxs_disp_solution_r_pin_sd_global_extra_chart_tab,
+    nir_soxs_disp_solution_r_pin_sd_order_extra_chart00,
+    nir_soxs_disp_solution_r_pin_sd_order_extra_chart01,
+    nir_soxs_disp_solution_r_pin_sd_order_extra_chart_tab,
+    nir_soxs_disp_solution_x_diff_median_global_extra_chart00,
+    nir_soxs_disp_solution_x_diff_median_global_extra_chart01,
+    nir_soxs_disp_solution_x_diff_median_global_extra_chart_tab,
+    nir_soxs_disp_solution_x_diff_median_global_scat_chart,
+    nir_soxs_disp_solution_x_diff_median_global_ts2_chart,
+    nir_soxs_disp_solution_x_diff_median_global_ts_chart,
+    nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab,
+    nir_soxs_disp_solution_x_diff_median_order_extra_chart00,
+    nir_soxs_disp_solution_x_diff_median_order_extra_chart01,
+    nir_soxs_disp_solution_x_diff_median_order_extra_chart_tab,
+    nir_soxs_disp_solution_x_diff_median_order_scat_chart,
+    nir_soxs_disp_solution_x_diff_median_order_ts2_chart,
+    nir_soxs_disp_solution_x_diff_median_order_ts_chart,
+    nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab,
+    nir_soxs_disp_solution_x_diff_sd_global_extra_chart00,
+    nir_soxs_disp_solution_x_diff_sd_global_extra_chart01,
+    nir_soxs_disp_solution_x_diff_sd_global_extra_chart_tab,
+    nir_soxs_disp_solution_x_diff_sd_global_scat_chart,
+    nir_soxs_disp_solution_x_diff_sd_global_ts2_chart,
+    nir_soxs_disp_solution_x_diff_sd_global_ts_chart,
+    nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab,
+    nir_soxs_disp_solution_x_diff_sd_order_extra_chart00,
+    nir_soxs_disp_solution_x_diff_sd_order_extra_chart01,
+    nir_soxs_disp_solution_x_diff_sd_order_extra_chart_tab,
+    nir_soxs_disp_solution_x_diff_sd_order_scat_chart,
+    nir_soxs_disp_solution_x_diff_sd_order_ts2_chart,
+    nir_soxs_disp_solution_x_diff_sd_order_ts_chart,
+    nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab,
+    nir_soxs_disp_solution_x_res_median_global_scat_chart,
+    nir_soxs_disp_solution_x_res_median_global_ts2_chart,
+    nir_soxs_disp_solution_x_res_median_global_ts_chart,
+    nir_soxs_disp_solution_x_res_median_global_ts_chart_tab,
+    nir_soxs_disp_solution_x_res_median_order_scat_chart,
+    nir_soxs_disp_solution_x_res_median_order_ts2_chart,
+    nir_soxs_disp_solution_x_res_median_order_ts_chart,
+    nir_soxs_disp_solution_x_res_median_order_ts_chart_tab,
+    nir_soxs_disp_solution_x_res_sd_global_scat_chart,
+    nir_soxs_disp_solution_x_res_sd_global_ts2_chart,
+    nir_soxs_disp_solution_x_res_sd_global_ts_chart,
+    nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab,
+    nir_soxs_disp_solution_x_res_sd_order_scat_chart,
+    nir_soxs_disp_solution_x_res_sd_order_ts2_chart,
+    nir_soxs_disp_solution_x_res_sd_order_ts_chart,
+    nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab,
+    nir_soxs_disp_solution_xy_diff_median_global_extra_chart00,
+    nir_soxs_disp_solution_xy_diff_median_global_extra_chart01,
+    nir_soxs_disp_solution_xy_diff_median_global_extra_chart_tab,
+    nir_soxs_disp_solution_xy_diff_median_global_scat_chart,
+    nir_soxs_disp_solution_xy_diff_median_global_ts2_chart,
+    nir_soxs_disp_solution_xy_diff_median_global_ts_chart,
+    nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab,
+    nir_soxs_disp_solution_xy_diff_median_order_extra_chart00,
+    nir_soxs_disp_solution_xy_diff_median_order_extra_chart01,
+    nir_soxs_disp_solution_xy_diff_median_order_extra_chart_tab,
+    nir_soxs_disp_solution_xy_diff_median_order_scat_chart,
+    nir_soxs_disp_solution_xy_diff_median_order_ts2_chart,
+    nir_soxs_disp_solution_xy_diff_median_order_ts_chart,
+    nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab,
+    nir_soxs_disp_solution_xy_diff_sd_global_extra_chart00,
+    nir_soxs_disp_solution_xy_diff_sd_global_extra_chart01,
+    nir_soxs_disp_solution_xy_diff_sd_global_extra_chart_tab,
+    nir_soxs_disp_solution_xy_diff_sd_order_extra_chart00,
+    nir_soxs_disp_solution_xy_diff_sd_order_extra_chart01,
+    nir_soxs_disp_solution_xy_diff_sd_order_extra_chart_tab,
+    nir_soxs_disp_solution_xy_res_median_global_scat_chart,
+    nir_soxs_disp_solution_xy_res_median_global_ts2_chart,
+    nir_soxs_disp_solution_xy_res_median_global_ts_chart,
+    nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab,
+    nir_soxs_disp_solution_xy_res_median_order_scat_chart,
+    nir_soxs_disp_solution_xy_res_median_order_ts2_chart,
+    nir_soxs_disp_solution_xy_res_median_order_ts_chart,
+    nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab,
+    nir_soxs_disp_solution_y_diff_median_global_extra_chart00,
+    nir_soxs_disp_solution_y_diff_median_global_extra_chart01,
+    nir_soxs_disp_solution_y_diff_median_global_extra_chart_tab,
+    nir_soxs_disp_solution_y_diff_median_order_extra_chart00,
+    nir_soxs_disp_solution_y_diff_median_order_extra_chart01,
+    nir_soxs_disp_solution_y_diff_median_order_extra_chart_tab,
+    nir_soxs_disp_solution_y_diff_sd_global_extra_chart00,
+    nir_soxs_disp_solution_y_diff_sd_global_extra_chart01,
+    nir_soxs_disp_solution_y_diff_sd_global_extra_chart_tab,
+    nir_soxs_disp_solution_y_diff_sd_order_extra_chart00,
+    nir_soxs_disp_solution_y_diff_sd_order_extra_chart01,
+    nir_soxs_disp_solution_y_diff_sd_order_extra_chart_tab,
+    nir_soxs_mdark_cpath_temp_global_ts_chart,
+    nir_soxs_mdark_cpath_temp_global_ts_chart_tab,
+    nir_soxs_mdark_detector_temp_global_ts_chart,
+    nir_soxs_mdark_detector_temp_global_ts_chart_tab,
+    nir_soxs_mdark_hotpix_frac_global_extra_chart00,
+    nir_soxs_mdark_hotpix_frac_global_extra_chart01,
+    nir_soxs_mdark_hotpix_frac_global_extra_chart_tab,
+    nir_soxs_mdark_hotpix_frac_global_ts_chart,
+    nir_soxs_mdark_hotpix_frac_global_ts_chart_tab,
+    nir_soxs_mdark_mdark_median_global_extra_chart00,
+    nir_soxs_mdark_mdark_median_global_extra_chart01,
+    nir_soxs_mdark_mdark_median_global_extra_chart_tab,
+    nir_soxs_mdark_mdark_median_global_ts_chart,
+    nir_soxs_mdark_mdark_median_global_ts_chart_tab,
+    nir_soxs_mdark_raw_ron_global_extra_chart00,
+    nir_soxs_mdark_raw_ron_global_extra_chart01,
+    nir_soxs_mdark_raw_ron_global_extra_chart_tab,
+    nir_soxs_mdark_raw_ron_global_ts_chart,
+    nir_soxs_mdark_raw_ron_global_ts_chart_tab,
+    nir_soxs_mflat_coldpix_frac_global_ts_chart,
+    nir_soxs_mflat_coldpix_frac_global_ts_chart_tab,
+    nir_soxs_mflat_cpath_temp_global_ts_chart,
+    nir_soxs_mflat_cpath_temp_global_ts_chart_tab,
+    nir_soxs_mflat_detector_temp_global_ts_chart,
+    nir_soxs_mflat_detector_temp_global_ts_chart_tab,
+    nir_soxs_mflat_inner_order_pix_mean_global_ts_chart,
+    nir_soxs_mflat_inner_order_pix_mean_global_ts_chart_tab,
+    nir_soxs_mflat_n_low_sens_global_ts_chart,
+    nir_soxs_mflat_n_low_sens_global_ts_chart_tab,
+    nir_soxs_mflat_ordexp10_global_ts_chart,
+    nir_soxs_mflat_ordexp10_global_ts_chart_tab,
+    nir_soxs_mflat_ordexp50_global_ts_chart,
+    nir_soxs_mflat_ordexp50_global_ts_chart_tab,
+    nir_soxs_mflat_ordexp90_global_ts_chart,
+    nir_soxs_mflat_ordexp90_global_ts_chart_tab,
+    nir_soxs_mflat_x_res_sd_global_ts_chart,
+    nir_soxs_mflat_x_res_sd_global_ts_chart_tab,
+    nir_soxs_nod_badpix_frac_global_ts_chart,
+    nir_soxs_nod_badpix_frac_global_ts_chart_tab,
+    nir_soxs_nod_cpath_temp_global_ts_chart,
+    nir_soxs_nod_cpath_temp_global_ts_chart_tab,
+    nir_soxs_nod_detector_temp_global_ts_chart,
+    nir_soxs_nod_detector_temp_global_ts_chart_tab,
+    nir_soxs_nod_inner_order_pix_mean_global_ts_chart,
+    nir_soxs_nod_inner_order_pix_mean_global_ts_chart_tab,
+    nir_soxs_nod_n_orders_global_ts_chart,
+    nir_soxs_nod_n_orders_global_ts_chart_tab,
+    nir_soxs_nod_samples_clip_frac_global_ts_chart,
+    nir_soxs_nod_samples_clip_frac_global_ts_chart_tab,
+    nir_soxs_nod_samples_det_frac_global_ts_chart,
+    nir_soxs_nod_samples_det_frac_global_ts_chart_tab,
+    nir_soxs_nod_snr_median_global_ts_chart,
+    nir_soxs_nod_snr_median_global_ts_chart_tab,
+    nir_soxs_nod_snr_median_order_ts_chart,
+    nir_soxs_nod_snr_median_order_ts_chart_tab,
     nir_soxs_nod_std_badpix_frac_global_ts_chart,
     nir_soxs_nod_std_badpix_frac_global_ts_chart_tab,
     nir_soxs_nod_std_cpath_temp_global_ts_chart,
     nir_soxs_nod_std_cpath_temp_global_ts_chart_tab,
     nir_soxs_nod_std_detector_temp_global_ts_chart,
     nir_soxs_nod_std_detector_temp_global_ts_chart_tab,
-    nir_soxs_nod_std_eff_median_global_extra_chart00,
-    nir_soxs_nod_std_eff_median_global_extra_chart01,
-    nir_soxs_nod_std_eff_median_global_extra_chart_tab,
     nir_soxs_nod_std_eff_median_global_ts_chart,
     nir_soxs_nod_std_eff_median_global_ts_chart_tab,
-    nir_soxs_nod_std_eff_median_order_extra_chart00,
-    nir_soxs_nod_std_eff_median_order_extra_chart01,
-    nir_soxs_nod_std_eff_median_order_extra_chart_tab,
     nir_soxs_nod_std_eff_median_order_ts_chart,
     nir_soxs_nod_std_eff_median_order_ts_chart_tab,
-    nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart00,
-    nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart01,
-    nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart_tab,
     nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart,
     nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart_tab,
-    nir_soxs_nod_std_n_orders_global_extra_chart00,
-    nir_soxs_nod_std_n_orders_global_extra_chart01,
-    nir_soxs_nod_std_n_orders_global_extra_chart_tab,
     nir_soxs_nod_std_n_orders_global_ts_chart,
     nir_soxs_nod_std_n_orders_global_ts_chart_tab,
-    nir_soxs_nod_std_samples_clip_frac_global_extra_chart00,
-    nir_soxs_nod_std_samples_clip_frac_global_extra_chart01,
-    nir_soxs_nod_std_samples_clip_frac_global_extra_chart_tab,
     nir_soxs_nod_std_samples_clip_frac_global_ts_chart,
     nir_soxs_nod_std_samples_clip_frac_global_ts_chart_tab,
-    nir_soxs_nod_std_samples_det_frac_global_extra_chart00,
-    nir_soxs_nod_std_samples_det_frac_global_extra_chart01,
-    nir_soxs_nod_std_samples_det_frac_global_extra_chart_tab,
     nir_soxs_nod_std_samples_det_frac_global_ts_chart,
     nir_soxs_nod_std_samples_det_frac_global_ts_chart_tab,
-    nir_soxs_nod_std_snr_median_global_extra_chart00,
-    nir_soxs_nod_std_snr_median_global_extra_chart01,
-    nir_soxs_nod_std_snr_median_global_extra_chart_tab,
     nir_soxs_nod_std_snr_median_global_ts_chart,
     nir_soxs_nod_std_snr_median_global_ts_chart_tab,
-    nir_soxs_nod_std_snr_median_order_extra_chart00,
-    nir_soxs_nod_std_snr_median_order_extra_chart01,
-    nir_soxs_nod_std_snr_median_order_extra_chart_tab,
     nir_soxs_nod_std_snr_median_order_ts_chart,
     nir_soxs_nod_std_snr_median_order_ts_chart_tab,
+    nir_soxs_nod_std_y_res_median_global_ts_chart,
+    nir_soxs_nod_std_y_res_median_global_ts_chart_tab,
+    nir_soxs_nod_std_y_res_sd_global_ts_chart,
+    nir_soxs_nod_std_y_res_sd_global_ts_chart_tab,
+    nir_soxs_nod_y_res_median_global_ts_chart,
+    nir_soxs_nod_y_res_median_global_ts_chart_tab,
+    nir_soxs_nod_y_res_sd_global_ts_chart,
+    nir_soxs_nod_y_res_sd_global_ts_chart_tab,
+    nir_soxs_order_centres_cpath_temp_global_ts_chart,
+    nir_soxs_order_centres_cpath_temp_global_ts_chart_tab,
+    nir_soxs_order_centres_detector_temp_global_ts_chart,
+    nir_soxs_order_centres_detector_temp_global_ts_chart_tab,
+    nir_soxs_order_centres_n_orders_global_ts_chart,
+    nir_soxs_order_centres_n_orders_global_ts_chart_tab,
+    nir_soxs_order_centres_samples_det_frac_global_ts_chart,
+    nir_soxs_order_centres_samples_det_frac_global_ts_chart_tab,
+    nir_soxs_order_centres_y_res_sd_global_ts_chart,
+    nir_soxs_order_centres_y_res_sd_global_ts_chart_tab,
+    nir_soxs_spat_solution_cpath_temp_global_ts_chart,
+    nir_soxs_spat_solution_cpath_temp_global_ts_chart_tab,
+    nir_soxs_spat_solution_detector_temp_global_ts_chart,
+    nir_soxs_spat_solution_detector_temp_global_ts_chart_tab,
+    nir_soxs_spat_solution_detlines_frac_global_extra_chart00,
+    nir_soxs_spat_solution_detlines_frac_global_extra_chart01,
+    nir_soxs_spat_solution_detlines_frac_global_extra_chart_tab,
+    nir_soxs_spat_solution_detlines_frac_global_ts_chart,
+    nir_soxs_spat_solution_detlines_frac_global_ts_chart_tab,
+    nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart00,
+    nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart01,
+    nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart_tab,
+    nir_soxs_spat_solution_fwhm_pin_median_global_scat_chart,
+    nir_soxs_spat_solution_fwhm_pin_median_global_ts2_chart,
+    nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart,
+    nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart_tab,
+    nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart00,
+    nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart01,
+    nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart_tab,
+    nir_soxs_spat_solution_fwhm_pin_median_order_scat_chart,
+    nir_soxs_spat_solution_fwhm_pin_median_order_ts2_chart,
+    nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart,
+    nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart_tab,
+    nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart00,
+    nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart01,
+    nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart_tab,
+    nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart00,
+    nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart01,
+    nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart_tab,
+    nir_soxs_spat_solution_goodlines_frac_global_ts_chart,
+    nir_soxs_spat_solution_goodlines_frac_global_ts_chart_tab,
+    nir_soxs_spat_solution_pinhole_count_min_global_ts_chart,
+    nir_soxs_spat_solution_pinhole_count_min_global_ts_chart_tab,
+    nir_soxs_spat_solution_r_pin_median_global_extra_chart00,
+    nir_soxs_spat_solution_r_pin_median_global_extra_chart01,
+    nir_soxs_spat_solution_r_pin_median_global_extra_chart_tab,
+    nir_soxs_spat_solution_r_pin_median_global_scat_chart,
+    nir_soxs_spat_solution_r_pin_median_global_ts2_chart,
+    nir_soxs_spat_solution_r_pin_median_global_ts_chart,
+    nir_soxs_spat_solution_r_pin_median_global_ts_chart_tab,
+    nir_soxs_spat_solution_r_pin_median_order_extra_chart00,
+    nir_soxs_spat_solution_r_pin_median_order_extra_chart01,
+    nir_soxs_spat_solution_r_pin_median_order_extra_chart_tab,
+    nir_soxs_spat_solution_r_pin_median_order_scat_chart,
+    nir_soxs_spat_solution_r_pin_median_order_ts2_chart,
+    nir_soxs_spat_solution_r_pin_median_order_ts_chart,
+    nir_soxs_spat_solution_r_pin_median_order_ts_chart_tab,
+    nir_soxs_spat_solution_r_pin_sd_global_extra_chart00,
+    nir_soxs_spat_solution_r_pin_sd_global_extra_chart01,
+    nir_soxs_spat_solution_r_pin_sd_global_extra_chart_tab,
+    nir_soxs_spat_solution_r_pin_sd_order_extra_chart00,
+    nir_soxs_spat_solution_r_pin_sd_order_extra_chart01,
+    nir_soxs_spat_solution_r_pin_sd_order_extra_chart_tab,
+    nir_soxs_spat_solution_x_diff_median_global_extra_chart00,
+    nir_soxs_spat_solution_x_diff_median_global_extra_chart01,
+    nir_soxs_spat_solution_x_diff_median_global_extra_chart_tab,
+    nir_soxs_spat_solution_x_diff_median_global_scat_chart,
+    nir_soxs_spat_solution_x_diff_median_global_ts2_chart,
+    nir_soxs_spat_solution_x_diff_median_global_ts_chart,
+    nir_soxs_spat_solution_x_diff_median_global_ts_chart_tab,
+    nir_soxs_spat_solution_x_diff_median_order_extra_chart00,
+    nir_soxs_spat_solution_x_diff_median_order_extra_chart01,
+    nir_soxs_spat_solution_x_diff_median_order_extra_chart_tab,
+    nir_soxs_spat_solution_x_diff_median_order_scat_chart,
+    nir_soxs_spat_solution_x_diff_median_order_ts2_chart,
+    nir_soxs_spat_solution_x_diff_median_order_ts_chart,
+    nir_soxs_spat_solution_x_diff_median_order_ts_chart_tab,
+    nir_soxs_spat_solution_x_diff_sd_global_extra_chart00,
+    nir_soxs_spat_solution_x_diff_sd_global_extra_chart01,
+    nir_soxs_spat_solution_x_diff_sd_global_extra_chart_tab,
+    nir_soxs_spat_solution_x_diff_sd_global_scat_chart,
+    nir_soxs_spat_solution_x_diff_sd_global_ts2_chart,
+    nir_soxs_spat_solution_x_diff_sd_global_ts_chart,
+    nir_soxs_spat_solution_x_diff_sd_global_ts_chart_tab,
+    nir_soxs_spat_solution_x_diff_sd_order_extra_chart00,
+    nir_soxs_spat_solution_x_diff_sd_order_extra_chart01,
+    nir_soxs_spat_solution_x_diff_sd_order_extra_chart_tab,
+    nir_soxs_spat_solution_x_diff_sd_order_scat_chart,
+    nir_soxs_spat_solution_x_diff_sd_order_ts2_chart,
+    nir_soxs_spat_solution_x_diff_sd_order_ts_chart,
+    nir_soxs_spat_solution_x_diff_sd_order_ts_chart_tab,
+    nir_soxs_spat_solution_x_res_median_global_scat_chart,
+    nir_soxs_spat_solution_x_res_median_global_ts2_chart,
+    nir_soxs_spat_solution_x_res_median_global_ts_chart,
+    nir_soxs_spat_solution_x_res_median_global_ts_chart_tab,
+    nir_soxs_spat_solution_x_res_median_order_scat_chart,
+    nir_soxs_spat_solution_x_res_median_order_ts2_chart,
+    nir_soxs_spat_solution_x_res_median_order_ts_chart,
+    nir_soxs_spat_solution_x_res_median_order_ts_chart_tab,
+    nir_soxs_spat_solution_x_res_sd_global_scat_chart,
+    nir_soxs_spat_solution_x_res_sd_global_ts2_chart,
+    nir_soxs_spat_solution_x_res_sd_global_ts_chart,
+    nir_soxs_spat_solution_x_res_sd_global_ts_chart_tab,
+    nir_soxs_spat_solution_x_res_sd_order_scat_chart,
+    nir_soxs_spat_solution_x_res_sd_order_ts2_chart,
+    nir_soxs_spat_solution_x_res_sd_order_ts_chart,
+    nir_soxs_spat_solution_x_res_sd_order_ts_chart_tab,
+    nir_soxs_spat_solution_xy_diff_median_global_extra_chart00,
+    nir_soxs_spat_solution_xy_diff_median_global_extra_chart01,
+    nir_soxs_spat_solution_xy_diff_median_global_extra_chart_tab,
+    nir_soxs_spat_solution_xy_diff_median_global_scat_chart,
+    nir_soxs_spat_solution_xy_diff_median_global_ts2_chart,
+    nir_soxs_spat_solution_xy_diff_median_global_ts_chart,
+    nir_soxs_spat_solution_xy_diff_median_global_ts_chart_tab,
+    nir_soxs_spat_solution_xy_diff_median_order_extra_chart00,
+    nir_soxs_spat_solution_xy_diff_median_order_extra_chart01,
+    nir_soxs_spat_solution_xy_diff_median_order_extra_chart_tab,
+    nir_soxs_spat_solution_xy_diff_median_order_scat_chart,
+    nir_soxs_spat_solution_xy_diff_median_order_ts2_chart,
+    nir_soxs_spat_solution_xy_diff_median_order_ts_chart,
+    nir_soxs_spat_solution_xy_diff_median_order_ts_chart_tab,
+    nir_soxs_spat_solution_xy_diff_sd_global_extra_chart00,
+    nir_soxs_spat_solution_xy_diff_sd_global_extra_chart01,
+    nir_soxs_spat_solution_xy_diff_sd_global_extra_chart_tab,
+    nir_soxs_spat_solution_xy_diff_sd_order_extra_chart00,
+    nir_soxs_spat_solution_xy_diff_sd_order_extra_chart01,
+    nir_soxs_spat_solution_xy_diff_sd_order_extra_chart_tab,
+    nir_soxs_spat_solution_xy_res_median_global_scat_chart,
+    nir_soxs_spat_solution_xy_res_median_global_ts2_chart,
+    nir_soxs_spat_solution_xy_res_median_global_ts_chart,
+    nir_soxs_spat_solution_xy_res_median_global_ts_chart_tab,
+    nir_soxs_spat_solution_xy_res_median_order_scat_chart,
+    nir_soxs_spat_solution_xy_res_median_order_ts2_chart,
+    nir_soxs_spat_solution_xy_res_median_order_ts_chart,
+    nir_soxs_spat_solution_xy_res_median_order_ts_chart_tab,
+    nir_soxs_spat_solution_y_diff_median_global_extra_chart00,
+    nir_soxs_spat_solution_y_diff_median_global_extra_chart01,
+    nir_soxs_spat_solution_y_diff_median_global_extra_chart_tab,
+    nir_soxs_spat_solution_y_diff_median_order_extra_chart00,
+    nir_soxs_spat_solution_y_diff_median_order_extra_chart01,
+    nir_soxs_spat_solution_y_diff_median_order_extra_chart_tab,
+    nir_soxs_spat_solution_y_diff_sd_global_extra_chart00,
+    nir_soxs_spat_solution_y_diff_sd_global_extra_chart01,
+    nir_soxs_spat_solution_y_diff_sd_global_extra_chart_tab,
+    nir_soxs_spat_solution_y_diff_sd_order_extra_chart00,
+    nir_soxs_spat_solution_y_diff_sd_order_extra_chart01,
+    nir_soxs_spat_solution_y_diff_sd_order_extra_chart_tab,
     qc_registry,
-    vis_soxs_nod_std_badpix_frac_global_extra_chart00,
-    vis_soxs_nod_std_badpix_frac_global_extra_chart01,
-    vis_soxs_nod_std_badpix_frac_global_extra_chart_tab,
+    refreshTime,
+    vis_soxs_disp_solution_cpath_temp_global_ts_chart,
+    vis_soxs_disp_solution_cpath_temp_global_ts_chart_tab,
+    vis_soxs_disp_solution_detector_temp_global_ts_chart,
+    vis_soxs_disp_solution_detector_temp_global_ts_chart_tab,
+    vis_soxs_disp_solution_detlines_frac_global_extra_chart00,
+    vis_soxs_disp_solution_detlines_frac_global_extra_chart01,
+    vis_soxs_disp_solution_detlines_frac_global_extra_chart_tab,
+    vis_soxs_disp_solution_detlines_frac_global_ts_chart,
+    vis_soxs_disp_solution_detlines_frac_global_ts_chart_tab,
+    vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart00,
+    vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart01,
+    vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart_tab,
+    vis_soxs_disp_solution_fwhm_pin_median_global_scat_chart,
+    vis_soxs_disp_solution_fwhm_pin_median_global_ts2_chart,
+    vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart,
+    vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab,
+    vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart00,
+    vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart01,
+    vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart_tab,
+    vis_soxs_disp_solution_fwhm_pin_median_order_scat_chart,
+    vis_soxs_disp_solution_fwhm_pin_median_order_ts2_chart,
+    vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart,
+    vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab,
+    vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart00,
+    vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart01,
+    vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart_tab,
+    vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart00,
+    vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart01,
+    vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart_tab,
+    vis_soxs_disp_solution_r_pin_median_global_extra_chart00,
+    vis_soxs_disp_solution_r_pin_median_global_extra_chart01,
+    vis_soxs_disp_solution_r_pin_median_global_extra_chart_tab,
+    vis_soxs_disp_solution_r_pin_median_global_scat_chart,
+    vis_soxs_disp_solution_r_pin_median_global_ts2_chart,
+    vis_soxs_disp_solution_r_pin_median_global_ts_chart,
+    vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab,
+    vis_soxs_disp_solution_r_pin_median_order_extra_chart00,
+    vis_soxs_disp_solution_r_pin_median_order_extra_chart01,
+    vis_soxs_disp_solution_r_pin_median_order_extra_chart_tab,
+    vis_soxs_disp_solution_r_pin_median_order_scat_chart,
+    vis_soxs_disp_solution_r_pin_median_order_ts2_chart,
+    vis_soxs_disp_solution_r_pin_median_order_ts_chart,
+    vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab,
+    vis_soxs_disp_solution_r_pin_sd_global_extra_chart00,
+    vis_soxs_disp_solution_r_pin_sd_global_extra_chart01,
+    vis_soxs_disp_solution_r_pin_sd_global_extra_chart_tab,
+    vis_soxs_disp_solution_r_pin_sd_order_extra_chart00,
+    vis_soxs_disp_solution_r_pin_sd_order_extra_chart01,
+    vis_soxs_disp_solution_r_pin_sd_order_extra_chart_tab,
+    vis_soxs_disp_solution_x_diff_median_global_extra_chart00,
+    vis_soxs_disp_solution_x_diff_median_global_extra_chart01,
+    vis_soxs_disp_solution_x_diff_median_global_extra_chart_tab,
+    vis_soxs_disp_solution_x_diff_median_global_scat_chart,
+    vis_soxs_disp_solution_x_diff_median_global_ts2_chart,
+    vis_soxs_disp_solution_x_diff_median_global_ts_chart,
+    vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab,
+    vis_soxs_disp_solution_x_diff_median_order_extra_chart00,
+    vis_soxs_disp_solution_x_diff_median_order_extra_chart01,
+    vis_soxs_disp_solution_x_diff_median_order_extra_chart_tab,
+    vis_soxs_disp_solution_x_diff_median_order_scat_chart,
+    vis_soxs_disp_solution_x_diff_median_order_ts2_chart,
+    vis_soxs_disp_solution_x_diff_median_order_ts_chart,
+    vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab,
+    vis_soxs_disp_solution_x_diff_sd_global_extra_chart00,
+    vis_soxs_disp_solution_x_diff_sd_global_extra_chart01,
+    vis_soxs_disp_solution_x_diff_sd_global_extra_chart_tab,
+    vis_soxs_disp_solution_x_diff_sd_global_scat_chart,
+    vis_soxs_disp_solution_x_diff_sd_global_ts2_chart,
+    vis_soxs_disp_solution_x_diff_sd_global_ts_chart,
+    vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab,
+    vis_soxs_disp_solution_x_diff_sd_order_extra_chart00,
+    vis_soxs_disp_solution_x_diff_sd_order_extra_chart01,
+    vis_soxs_disp_solution_x_diff_sd_order_extra_chart_tab,
+    vis_soxs_disp_solution_x_diff_sd_order_scat_chart,
+    vis_soxs_disp_solution_x_diff_sd_order_ts2_chart,
+    vis_soxs_disp_solution_x_diff_sd_order_ts_chart,
+    vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab,
+    vis_soxs_disp_solution_x_res_median_global_scat_chart,
+    vis_soxs_disp_solution_x_res_median_global_ts2_chart,
+    vis_soxs_disp_solution_x_res_median_global_ts_chart,
+    vis_soxs_disp_solution_x_res_median_global_ts_chart_tab,
+    vis_soxs_disp_solution_x_res_median_order_scat_chart,
+    vis_soxs_disp_solution_x_res_median_order_ts2_chart,
+    vis_soxs_disp_solution_x_res_median_order_ts_chart,
+    vis_soxs_disp_solution_x_res_median_order_ts_chart_tab,
+    vis_soxs_disp_solution_x_res_sd_global_scat_chart,
+    vis_soxs_disp_solution_x_res_sd_global_ts2_chart,
+    vis_soxs_disp_solution_x_res_sd_global_ts_chart,
+    vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab,
+    vis_soxs_disp_solution_x_res_sd_order_scat_chart,
+    vis_soxs_disp_solution_x_res_sd_order_ts2_chart,
+    vis_soxs_disp_solution_x_res_sd_order_ts_chart,
+    vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab,
+    vis_soxs_disp_solution_xy_diff_median_global_extra_chart00,
+    vis_soxs_disp_solution_xy_diff_median_global_extra_chart01,
+    vis_soxs_disp_solution_xy_diff_median_global_extra_chart_tab,
+    vis_soxs_disp_solution_xy_diff_median_global_scat_chart,
+    vis_soxs_disp_solution_xy_diff_median_global_ts2_chart,
+    vis_soxs_disp_solution_xy_diff_median_global_ts_chart,
+    vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab,
+    vis_soxs_disp_solution_xy_diff_median_order_extra_chart00,
+    vis_soxs_disp_solution_xy_diff_median_order_extra_chart01,
+    vis_soxs_disp_solution_xy_diff_median_order_extra_chart_tab,
+    vis_soxs_disp_solution_xy_diff_median_order_scat_chart,
+    vis_soxs_disp_solution_xy_diff_median_order_ts2_chart,
+    vis_soxs_disp_solution_xy_diff_median_order_ts_chart,
+    vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab,
+    vis_soxs_disp_solution_xy_diff_sd_global_extra_chart00,
+    vis_soxs_disp_solution_xy_diff_sd_global_extra_chart01,
+    vis_soxs_disp_solution_xy_diff_sd_global_extra_chart_tab,
+    vis_soxs_disp_solution_xy_diff_sd_order_extra_chart00,
+    vis_soxs_disp_solution_xy_diff_sd_order_extra_chart01,
+    vis_soxs_disp_solution_xy_diff_sd_order_extra_chart_tab,
+    vis_soxs_disp_solution_xy_res_median_global_scat_chart,
+    vis_soxs_disp_solution_xy_res_median_global_ts2_chart,
+    vis_soxs_disp_solution_xy_res_median_global_ts_chart,
+    vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab,
+    vis_soxs_disp_solution_xy_res_median_order_scat_chart,
+    vis_soxs_disp_solution_xy_res_median_order_ts2_chart,
+    vis_soxs_disp_solution_xy_res_median_order_ts_chart,
+    vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab,
+    vis_soxs_disp_solution_y_diff_median_global_extra_chart00,
+    vis_soxs_disp_solution_y_diff_median_global_extra_chart01,
+    vis_soxs_disp_solution_y_diff_median_global_extra_chart_tab,
+    vis_soxs_disp_solution_y_diff_median_order_extra_chart00,
+    vis_soxs_disp_solution_y_diff_median_order_extra_chart01,
+    vis_soxs_disp_solution_y_diff_median_order_extra_chart_tab,
+    vis_soxs_disp_solution_y_diff_sd_global_extra_chart00,
+    vis_soxs_disp_solution_y_diff_sd_global_extra_chart01,
+    vis_soxs_disp_solution_y_diff_sd_global_extra_chart_tab,
+    vis_soxs_disp_solution_y_diff_sd_order_extra_chart00,
+    vis_soxs_disp_solution_y_diff_sd_order_extra_chart01,
+    vis_soxs_disp_solution_y_diff_sd_order_extra_chart_tab,
+    vis_soxs_mbias_badpix_frac_global_ts_chart,
+    vis_soxs_mbias_badpix_frac_global_ts_chart_tab,
+    vis_soxs_mbias_cpath_temp_global_ts_chart,
+    vis_soxs_mbias_cpath_temp_global_ts_chart_tab,
+    vis_soxs_mbias_detector_temp_global_ts_chart,
+    vis_soxs_mbias_detector_temp_global_ts_chart_tab,
+    vis_soxs_mbias_fpn_fracmax_global_ts_chart,
+    vis_soxs_mbias_fpn_fracmax_global_ts_chart_tab,
+    vis_soxs_mbias_master_ron_global_extra_chart00,
+    vis_soxs_mbias_master_ron_global_extra_chart01,
+    vis_soxs_mbias_master_ron_global_extra_chart_tab,
+    vis_soxs_mbias_master_ron_global_ts_chart,
+    vis_soxs_mbias_master_ron_global_ts_chart_tab,
+    vis_soxs_mbias_mbias_median_global_ts_chart,
+    vis_soxs_mbias_mbias_median_global_ts_chart_tab,
+    vis_soxs_mbias_raw_ron_global_extra_chart00,
+    vis_soxs_mbias_raw_ron_global_extra_chart01,
+    vis_soxs_mbias_raw_ron_global_extra_chart_tab,
+    vis_soxs_mbias_raw_ron_global_ts_chart,
+    vis_soxs_mbias_raw_ron_global_ts_chart_tab,
+    vis_soxs_mbias_structx_global_scat_chart,
+    vis_soxs_mbias_structx_global_ts2_chart,
+    vis_soxs_mbias_structx_global_ts_chart,
+    vis_soxs_mbias_structx_global_ts_chart_tab,
+    vis_soxs_mdark_cpath_temp_global_ts_chart,
+    vis_soxs_mdark_cpath_temp_global_ts_chart_tab,
+    vis_soxs_mdark_detector_temp_global_ts_chart,
+    vis_soxs_mdark_detector_temp_global_ts_chart_tab,
+    vis_soxs_mdark_hotpix_frac_global_extra_chart00,
+    vis_soxs_mdark_hotpix_frac_global_extra_chart01,
+    vis_soxs_mdark_hotpix_frac_global_extra_chart_tab,
+    vis_soxs_mdark_hotpix_frac_global_ts_chart,
+    vis_soxs_mdark_hotpix_frac_global_ts_chart_tab,
+    vis_soxs_mdark_mdark_median_global_extra_chart00,
+    vis_soxs_mdark_mdark_median_global_extra_chart01,
+    vis_soxs_mdark_mdark_median_global_extra_chart_tab,
+    vis_soxs_mdark_mdark_median_global_ts_chart,
+    vis_soxs_mdark_mdark_median_global_ts_chart_tab,
+    vis_soxs_mdark_raw_ron_global_extra_chart00,
+    vis_soxs_mdark_raw_ron_global_extra_chart01,
+    vis_soxs_mdark_raw_ron_global_extra_chart_tab,
+    vis_soxs_mdark_raw_ron_global_ts_chart,
+    vis_soxs_mdark_raw_ron_global_ts_chart_tab,
+    vis_soxs_mflat_coldpix_frac_global_ts_chart,
+    vis_soxs_mflat_coldpix_frac_global_ts_chart_tab,
+    vis_soxs_mflat_cpath_temp_global_ts_chart,
+    vis_soxs_mflat_cpath_temp_global_ts_chart_tab,
+    vis_soxs_mflat_detector_temp_global_ts_chart,
+    vis_soxs_mflat_detector_temp_global_ts_chart_tab,
+    vis_soxs_mflat_inner_order_pix_mean_global_ts_chart,
+    vis_soxs_mflat_inner_order_pix_mean_global_ts_chart_tab,
+    vis_soxs_mflat_ordexp10_global_ts_chart,
+    vis_soxs_mflat_ordexp10_global_ts_chart_tab,
+    vis_soxs_mflat_ordexp50_global_ts_chart,
+    vis_soxs_mflat_ordexp50_global_ts_chart_tab,
+    vis_soxs_mflat_ordexp90_global_ts_chart,
+    vis_soxs_mflat_ordexp90_global_ts_chart_tab,
+    vis_soxs_mflat_x_res_sd_global_ts_chart,
+    vis_soxs_mflat_x_res_sd_global_ts_chart_tab,
+    vis_soxs_nod_badpix_frac_global_ts_chart,
+    vis_soxs_nod_badpix_frac_global_ts_chart_tab,
+    vis_soxs_nod_cpath_temp_global_ts_chart,
+    vis_soxs_nod_cpath_temp_global_ts_chart_tab,
+    vis_soxs_nod_detector_temp_global_ts_chart,
+    vis_soxs_nod_detector_temp_global_ts_chart_tab,
+    vis_soxs_nod_inner_order_pix_mean_global_ts_chart,
+    vis_soxs_nod_inner_order_pix_mean_global_ts_chart_tab,
+    vis_soxs_nod_n_orders_global_ts_chart,
+    vis_soxs_nod_n_orders_global_ts_chart_tab,
+    vis_soxs_nod_samples_clip_frac_global_ts_chart,
+    vis_soxs_nod_samples_clip_frac_global_ts_chart_tab,
+    vis_soxs_nod_samples_det_frac_global_ts_chart,
+    vis_soxs_nod_samples_det_frac_global_ts_chart_tab,
+    vis_soxs_nod_snr_median_global_ts_chart,
+    vis_soxs_nod_snr_median_global_ts_chart_tab,
+    vis_soxs_nod_snr_median_order_ts_chart,
+    vis_soxs_nod_snr_median_order_ts_chart_tab,
     vis_soxs_nod_std_badpix_frac_global_ts_chart,
     vis_soxs_nod_std_badpix_frac_global_ts_chart_tab,
     vis_soxs_nod_std_cpath_temp_global_ts_chart,
     vis_soxs_nod_std_cpath_temp_global_ts_chart_tab,
     vis_soxs_nod_std_detector_temp_global_ts_chart,
     vis_soxs_nod_std_detector_temp_global_ts_chart_tab,
-    vis_soxs_nod_std_eff_median_global_extra_chart00,
-    vis_soxs_nod_std_eff_median_global_extra_chart01,
-    vis_soxs_nod_std_eff_median_global_extra_chart_tab,
     vis_soxs_nod_std_eff_median_global_ts_chart,
     vis_soxs_nod_std_eff_median_global_ts_chart_tab,
-    vis_soxs_nod_std_eff_median_order_extra_chart00,
-    vis_soxs_nod_std_eff_median_order_extra_chart01,
-    vis_soxs_nod_std_eff_median_order_extra_chart_tab,
     vis_soxs_nod_std_eff_median_order_ts_chart,
     vis_soxs_nod_std_eff_median_order_ts_chart_tab,
-    vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart00,
-    vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart01,
-    vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart_tab,
     vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart,
     vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart_tab,
-    vis_soxs_nod_std_n_orders_global_extra_chart00,
-    vis_soxs_nod_std_n_orders_global_extra_chart01,
-    vis_soxs_nod_std_n_orders_global_extra_chart_tab,
     vis_soxs_nod_std_n_orders_global_ts_chart,
     vis_soxs_nod_std_n_orders_global_ts_chart_tab,
-    vis_soxs_nod_std_samples_clip_frac_global_extra_chart00,
-    vis_soxs_nod_std_samples_clip_frac_global_extra_chart01,
-    vis_soxs_nod_std_samples_clip_frac_global_extra_chart_tab,
     vis_soxs_nod_std_samples_clip_frac_global_ts_chart,
     vis_soxs_nod_std_samples_clip_frac_global_ts_chart_tab,
-    vis_soxs_nod_std_samples_det_frac_global_extra_chart00,
-    vis_soxs_nod_std_samples_det_frac_global_extra_chart01,
-    vis_soxs_nod_std_samples_det_frac_global_extra_chart_tab,
     vis_soxs_nod_std_samples_det_frac_global_ts_chart,
     vis_soxs_nod_std_samples_det_frac_global_ts_chart_tab,
-    vis_soxs_nod_std_snr_median_global_extra_chart00,
-    vis_soxs_nod_std_snr_median_global_extra_chart01,
-    vis_soxs_nod_std_snr_median_global_extra_chart_tab,
     vis_soxs_nod_std_snr_median_global_ts_chart,
     vis_soxs_nod_std_snr_median_global_ts_chart_tab,
-    vis_soxs_nod_std_snr_median_order_extra_chart00,
-    vis_soxs_nod_std_snr_median_order_extra_chart01,
-    vis_soxs_nod_std_snr_median_order_extra_chart_tab,
     vis_soxs_nod_std_snr_median_order_ts_chart,
     vis_soxs_nod_std_snr_median_order_ts_chart_tab,
-    vis_soxs_nod_std_x_res_median_global_extra_chart00,
-    vis_soxs_nod_std_x_res_median_global_extra_chart01,
-    vis_soxs_nod_std_x_res_median_global_extra_chart_tab,
     vis_soxs_nod_std_x_res_median_global_ts_chart,
     vis_soxs_nod_std_x_res_median_global_ts_chart_tab,
-    vis_soxs_nod_std_x_res_sd_global_extra_chart00,
-    vis_soxs_nod_std_x_res_sd_global_extra_chart01,
-    vis_soxs_nod_std_x_res_sd_global_extra_chart_tab,
     vis_soxs_nod_std_x_res_sd_global_ts_chart,
     vis_soxs_nod_std_x_res_sd_global_ts_chart_tab,
+    vis_soxs_nod_x_res_median_global_ts_chart,
+    vis_soxs_nod_x_res_median_global_ts_chart_tab,
+    vis_soxs_nod_x_res_sd_global_ts_chart,
+    vis_soxs_nod_x_res_sd_global_ts_chart_tab,
+    vis_soxs_order_centres_cpath_temp_global_ts_chart,
+    vis_soxs_order_centres_cpath_temp_global_ts_chart_tab,
+    vis_soxs_order_centres_detector_temp_global_ts_chart,
+    vis_soxs_order_centres_detector_temp_global_ts_chart_tab,
+    vis_soxs_order_centres_n_orders_global_ts_chart,
+    vis_soxs_order_centres_n_orders_global_ts_chart_tab,
+    vis_soxs_order_centres_samples_det_frac_global_ts_chart,
+    vis_soxs_order_centres_samples_det_frac_global_ts_chart_tab,
+    vis_soxs_order_centres_x_res_sd_global_ts_chart,
+    vis_soxs_order_centres_x_res_sd_global_ts_chart_tab,
+    vis_soxs_spat_solution_cpath_temp_global_ts_chart,
+    vis_soxs_spat_solution_cpath_temp_global_ts_chart_tab,
+    vis_soxs_spat_solution_detector_temp_global_ts_chart,
+    vis_soxs_spat_solution_detector_temp_global_ts_chart_tab,
+    vis_soxs_spat_solution_detlines_frac_global_extra_chart00,
+    vis_soxs_spat_solution_detlines_frac_global_extra_chart01,
+    vis_soxs_spat_solution_detlines_frac_global_extra_chart_tab,
+    vis_soxs_spat_solution_detlines_frac_global_ts_chart,
+    vis_soxs_spat_solution_detlines_frac_global_ts_chart_tab,
+    vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart00,
+    vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart01,
+    vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart_tab,
+    vis_soxs_spat_solution_fwhm_pin_median_global_scat_chart,
+    vis_soxs_spat_solution_fwhm_pin_median_global_ts2_chart,
+    vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart,
+    vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart_tab,
+    vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart00,
+    vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart01,
+    vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart_tab,
+    vis_soxs_spat_solution_fwhm_pin_median_order_scat_chart,
+    vis_soxs_spat_solution_fwhm_pin_median_order_ts2_chart,
+    vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart,
+    vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart_tab,
+    vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart00,
+    vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart01,
+    vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart_tab,
+    vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart00,
+    vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart01,
+    vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart_tab,
+    vis_soxs_spat_solution_goodlines_frac_global_ts_chart,
+    vis_soxs_spat_solution_goodlines_frac_global_ts_chart_tab,
+    vis_soxs_spat_solution_pinhole_count_min_global_ts_chart,
+    vis_soxs_spat_solution_pinhole_count_min_global_ts_chart_tab,
+    vis_soxs_spat_solution_r_pin_median_global_extra_chart00,
+    vis_soxs_spat_solution_r_pin_median_global_extra_chart01,
+    vis_soxs_spat_solution_r_pin_median_global_extra_chart_tab,
+    vis_soxs_spat_solution_r_pin_median_global_scat_chart,
+    vis_soxs_spat_solution_r_pin_median_global_ts2_chart,
+    vis_soxs_spat_solution_r_pin_median_global_ts_chart,
+    vis_soxs_spat_solution_r_pin_median_global_ts_chart_tab,
+    vis_soxs_spat_solution_r_pin_median_order_extra_chart00,
+    vis_soxs_spat_solution_r_pin_median_order_extra_chart01,
+    vis_soxs_spat_solution_r_pin_median_order_extra_chart_tab,
+    vis_soxs_spat_solution_r_pin_median_order_scat_chart,
+    vis_soxs_spat_solution_r_pin_median_order_ts2_chart,
+    vis_soxs_spat_solution_r_pin_median_order_ts_chart,
+    vis_soxs_spat_solution_r_pin_median_order_ts_chart_tab,
+    vis_soxs_spat_solution_r_pin_sd_global_extra_chart00,
+    vis_soxs_spat_solution_r_pin_sd_global_extra_chart01,
+    vis_soxs_spat_solution_r_pin_sd_global_extra_chart_tab,
+    vis_soxs_spat_solution_r_pin_sd_order_extra_chart00,
+    vis_soxs_spat_solution_r_pin_sd_order_extra_chart01,
+    vis_soxs_spat_solution_r_pin_sd_order_extra_chart_tab,
+    vis_soxs_spat_solution_x_diff_median_global_extra_chart00,
+    vis_soxs_spat_solution_x_diff_median_global_extra_chart01,
+    vis_soxs_spat_solution_x_diff_median_global_extra_chart_tab,
+    vis_soxs_spat_solution_x_diff_median_global_scat_chart,
+    vis_soxs_spat_solution_x_diff_median_global_ts2_chart,
+    vis_soxs_spat_solution_x_diff_median_global_ts_chart,
+    vis_soxs_spat_solution_x_diff_median_global_ts_chart_tab,
+    vis_soxs_spat_solution_x_diff_median_order_extra_chart00,
+    vis_soxs_spat_solution_x_diff_median_order_extra_chart01,
+    vis_soxs_spat_solution_x_diff_median_order_extra_chart_tab,
+    vis_soxs_spat_solution_x_diff_median_order_scat_chart,
+    vis_soxs_spat_solution_x_diff_median_order_ts2_chart,
+    vis_soxs_spat_solution_x_diff_median_order_ts_chart,
+    vis_soxs_spat_solution_x_diff_median_order_ts_chart_tab,
+    vis_soxs_spat_solution_x_diff_sd_global_extra_chart00,
+    vis_soxs_spat_solution_x_diff_sd_global_extra_chart01,
+    vis_soxs_spat_solution_x_diff_sd_global_extra_chart_tab,
+    vis_soxs_spat_solution_x_diff_sd_global_scat_chart,
+    vis_soxs_spat_solution_x_diff_sd_global_ts2_chart,
+    vis_soxs_spat_solution_x_diff_sd_global_ts_chart,
+    vis_soxs_spat_solution_x_diff_sd_global_ts_chart_tab,
+    vis_soxs_spat_solution_x_diff_sd_order_extra_chart00,
+    vis_soxs_spat_solution_x_diff_sd_order_extra_chart01,
+    vis_soxs_spat_solution_x_diff_sd_order_extra_chart_tab,
+    vis_soxs_spat_solution_x_diff_sd_order_scat_chart,
+    vis_soxs_spat_solution_x_diff_sd_order_ts2_chart,
+    vis_soxs_spat_solution_x_diff_sd_order_ts_chart,
+    vis_soxs_spat_solution_x_diff_sd_order_ts_chart_tab,
+    vis_soxs_spat_solution_x_res_median_global_scat_chart,
+    vis_soxs_spat_solution_x_res_median_global_ts2_chart,
+    vis_soxs_spat_solution_x_res_median_global_ts_chart,
+    vis_soxs_spat_solution_x_res_median_global_ts_chart_tab,
+    vis_soxs_spat_solution_x_res_median_order_scat_chart,
+    vis_soxs_spat_solution_x_res_median_order_ts2_chart,
+    vis_soxs_spat_solution_x_res_median_order_ts_chart,
+    vis_soxs_spat_solution_x_res_median_order_ts_chart_tab,
+    vis_soxs_spat_solution_x_res_sd_global_scat_chart,
+    vis_soxs_spat_solution_x_res_sd_global_ts2_chart,
+    vis_soxs_spat_solution_x_res_sd_global_ts_chart,
+    vis_soxs_spat_solution_x_res_sd_global_ts_chart_tab,
+    vis_soxs_spat_solution_x_res_sd_order_scat_chart,
+    vis_soxs_spat_solution_x_res_sd_order_ts2_chart,
+    vis_soxs_spat_solution_x_res_sd_order_ts_chart,
+    vis_soxs_spat_solution_x_res_sd_order_ts_chart_tab,
+    vis_soxs_spat_solution_xy_diff_median_global_extra_chart00,
+    vis_soxs_spat_solution_xy_diff_median_global_extra_chart01,
+    vis_soxs_spat_solution_xy_diff_median_global_extra_chart_tab,
+    vis_soxs_spat_solution_xy_diff_median_global_scat_chart,
+    vis_soxs_spat_solution_xy_diff_median_global_ts2_chart,
+    vis_soxs_spat_solution_xy_diff_median_global_ts_chart,
+    vis_soxs_spat_solution_xy_diff_median_global_ts_chart_tab,
+    vis_soxs_spat_solution_xy_diff_median_order_extra_chart00,
+    vis_soxs_spat_solution_xy_diff_median_order_extra_chart01,
+    vis_soxs_spat_solution_xy_diff_median_order_extra_chart_tab,
+    vis_soxs_spat_solution_xy_diff_median_order_scat_chart,
+    vis_soxs_spat_solution_xy_diff_median_order_ts2_chart,
+    vis_soxs_spat_solution_xy_diff_median_order_ts_chart,
+    vis_soxs_spat_solution_xy_diff_median_order_ts_chart_tab,
+    vis_soxs_spat_solution_xy_diff_sd_global_extra_chart00,
+    vis_soxs_spat_solution_xy_diff_sd_global_extra_chart01,
+    vis_soxs_spat_solution_xy_diff_sd_global_extra_chart_tab,
+    vis_soxs_spat_solution_xy_diff_sd_order_extra_chart00,
+    vis_soxs_spat_solution_xy_diff_sd_order_extra_chart01,
+    vis_soxs_spat_solution_xy_diff_sd_order_extra_chart_tab,
+    vis_soxs_spat_solution_xy_res_median_global_scat_chart,
+    vis_soxs_spat_solution_xy_res_median_global_ts2_chart,
+    vis_soxs_spat_solution_xy_res_median_global_ts_chart,
+    vis_soxs_spat_solution_xy_res_median_global_ts_chart_tab,
+    vis_soxs_spat_solution_xy_res_median_order_scat_chart,
+    vis_soxs_spat_solution_xy_res_median_order_ts2_chart,
+    vis_soxs_spat_solution_xy_res_median_order_ts_chart,
+    vis_soxs_spat_solution_xy_res_median_order_ts_chart_tab,
+    vis_soxs_spat_solution_y_diff_median_global_extra_chart00,
+    vis_soxs_spat_solution_y_diff_median_global_extra_chart01,
+    vis_soxs_spat_solution_y_diff_median_global_extra_chart_tab,
+    vis_soxs_spat_solution_y_diff_median_order_extra_chart00,
+    vis_soxs_spat_solution_y_diff_median_order_extra_chart01,
+    vis_soxs_spat_solution_y_diff_median_order_extra_chart_tab,
+    vis_soxs_spat_solution_y_diff_sd_global_extra_chart00,
+    vis_soxs_spat_solution_y_diff_sd_global_extra_chart01,
+    vis_soxs_spat_solution_y_diff_sd_global_extra_chart_tab,
+    vis_soxs_spat_solution_y_diff_sd_order_extra_chart00,
+    vis_soxs_spat_solution_y_diff_sd_order_extra_chart01,
+    vis_soxs_spat_solution_y_diff_sd_order_extra_chart_tab,
 ):
     update_uuid = False
 
 
-    if len(nir_soxs_nod_std_badpix_frac_global_ts_chart.value) and not nir_soxs_nod_std_badpix_frac_global_ts_chart.value.equals(nir_soxs_nod_std_badpix_frac_global_ts_chart_tab):
+    if "nir_soxs_mflat_coldpix_frac_global_ts_chart" in globals() and len(nir_soxs_mflat_coldpix_frac_global_ts_chart.value) and not nir_soxs_mflat_coldpix_frac_global_ts_chart.value.equals(nir_soxs_mflat_coldpix_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_coldpix_frac_global_ts_chart"
+
+    if "nir_soxs_mflat_cpath_temp_global_ts_chart" in globals() and len(nir_soxs_mflat_cpath_temp_global_ts_chart.value) and not nir_soxs_mflat_cpath_temp_global_ts_chart.value.equals(nir_soxs_mflat_cpath_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_cpath_temp_global_ts_chart"
+
+    if "nir_soxs_mflat_detector_temp_global_ts_chart" in globals() and len(nir_soxs_mflat_detector_temp_global_ts_chart.value) and not nir_soxs_mflat_detector_temp_global_ts_chart.value.equals(nir_soxs_mflat_detector_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_detector_temp_global_ts_chart"
+
+    if "nir_soxs_mflat_inner_order_pix_mean_global_ts_chart" in globals() and len(nir_soxs_mflat_inner_order_pix_mean_global_ts_chart.value) and not nir_soxs_mflat_inner_order_pix_mean_global_ts_chart.value.equals(nir_soxs_mflat_inner_order_pix_mean_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_inner_order_pix_mean_global_ts_chart"
+
+    if "nir_soxs_mflat_n_low_sens_global_ts_chart" in globals() and len(nir_soxs_mflat_n_low_sens_global_ts_chart.value) and not nir_soxs_mflat_n_low_sens_global_ts_chart.value.equals(nir_soxs_mflat_n_low_sens_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_n_low_sens_global_ts_chart"
+
+    if "nir_soxs_mflat_ordexp10_global_ts_chart" in globals() and len(nir_soxs_mflat_ordexp10_global_ts_chart.value) and not nir_soxs_mflat_ordexp10_global_ts_chart.value.equals(nir_soxs_mflat_ordexp10_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_ordexp10_global_ts_chart"
+
+    if "nir_soxs_mflat_ordexp50_global_ts_chart" in globals() and len(nir_soxs_mflat_ordexp50_global_ts_chart.value) and not nir_soxs_mflat_ordexp50_global_ts_chart.value.equals(nir_soxs_mflat_ordexp50_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_ordexp50_global_ts_chart"
+
+    if "nir_soxs_mflat_ordexp90_global_ts_chart" in globals() and len(nir_soxs_mflat_ordexp90_global_ts_chart.value) and not nir_soxs_mflat_ordexp90_global_ts_chart.value.equals(nir_soxs_mflat_ordexp90_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_ordexp90_global_ts_chart"
+
+    if "nir_soxs_mflat_x_res_sd_global_ts_chart" in globals() and len(nir_soxs_mflat_x_res_sd_global_ts_chart.value) and not nir_soxs_mflat_x_res_sd_global_ts_chart.value.equals(nir_soxs_mflat_x_res_sd_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mflat_x_res_sd_global_ts_chart"
+
+    if "nir_soxs_nod_badpix_frac_global_ts_chart" in globals() and len(nir_soxs_nod_badpix_frac_global_ts_chart.value) and not nir_soxs_nod_badpix_frac_global_ts_chart.value.equals(nir_soxs_nod_badpix_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_badpix_frac_global_ts_chart"
+
+    if "nir_soxs_nod_cpath_temp_global_ts_chart" in globals() and len(nir_soxs_nod_cpath_temp_global_ts_chart.value) and not nir_soxs_nod_cpath_temp_global_ts_chart.value.equals(nir_soxs_nod_cpath_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_cpath_temp_global_ts_chart"
+
+    if "nir_soxs_nod_detector_temp_global_ts_chart" in globals() and len(nir_soxs_nod_detector_temp_global_ts_chart.value) and not nir_soxs_nod_detector_temp_global_ts_chart.value.equals(nir_soxs_nod_detector_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_detector_temp_global_ts_chart"
+
+    if "nir_soxs_nod_inner_order_pix_mean_global_ts_chart" in globals() and len(nir_soxs_nod_inner_order_pix_mean_global_ts_chart.value) and not nir_soxs_nod_inner_order_pix_mean_global_ts_chart.value.equals(nir_soxs_nod_inner_order_pix_mean_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_inner_order_pix_mean_global_ts_chart"
+
+    if "nir_soxs_nod_n_orders_global_ts_chart" in globals() and len(nir_soxs_nod_n_orders_global_ts_chart.value) and not nir_soxs_nod_n_orders_global_ts_chart.value.equals(nir_soxs_nod_n_orders_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_n_orders_global_ts_chart"
+
+    if "nir_soxs_nod_samples_clip_frac_global_ts_chart" in globals() and len(nir_soxs_nod_samples_clip_frac_global_ts_chart.value) and not nir_soxs_nod_samples_clip_frac_global_ts_chart.value.equals(nir_soxs_nod_samples_clip_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_samples_clip_frac_global_ts_chart"
+
+    if "nir_soxs_nod_samples_det_frac_global_ts_chart" in globals() and len(nir_soxs_nod_samples_det_frac_global_ts_chart.value) and not nir_soxs_nod_samples_det_frac_global_ts_chart.value.equals(nir_soxs_nod_samples_det_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_samples_det_frac_global_ts_chart"
+
+    if "nir_soxs_nod_snr_median_global_ts_chart" in globals() and len(nir_soxs_nod_snr_median_global_ts_chart.value) and not nir_soxs_nod_snr_median_global_ts_chart.value.equals(nir_soxs_nod_snr_median_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_snr_median_global_ts_chart"
+
+    if "nir_soxs_nod_y_res_median_global_ts_chart" in globals() and len(nir_soxs_nod_y_res_median_global_ts_chart.value) and not nir_soxs_nod_y_res_median_global_ts_chart.value.equals(nir_soxs_nod_y_res_median_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_y_res_median_global_ts_chart"
+
+    if "nir_soxs_nod_y_res_sd_global_ts_chart" in globals() and len(nir_soxs_nod_y_res_sd_global_ts_chart.value) and not nir_soxs_nod_y_res_sd_global_ts_chart.value.equals(nir_soxs_nod_y_res_sd_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_y_res_sd_global_ts_chart"
+
+    if "nir_soxs_spat_solution_cpath_temp_global_ts_chart" in globals() and len(nir_soxs_spat_solution_cpath_temp_global_ts_chart.value) and not nir_soxs_spat_solution_cpath_temp_global_ts_chart.value.equals(nir_soxs_spat_solution_cpath_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_spat_solution_cpath_temp_global_ts_chart"
+
+    if "nir_soxs_spat_solution_detector_temp_global_ts_chart" in globals() and len(nir_soxs_spat_solution_detector_temp_global_ts_chart.value) and not nir_soxs_spat_solution_detector_temp_global_ts_chart.value.equals(nir_soxs_spat_solution_detector_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_spat_solution_detector_temp_global_ts_chart"
+
+    if "nir_soxs_spat_solution_detlines_frac_global_ts_chart" in globals() and len(nir_soxs_spat_solution_detlines_frac_global_ts_chart.value) and not nir_soxs_spat_solution_detlines_frac_global_ts_chart.value.equals(nir_soxs_spat_solution_detlines_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_spat_solution_detlines_frac_global_ts_chart"
+
+    if "nir_soxs_spat_solution_detlines_frac_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_detlines_frac_global_extra_chart00.value) and not nir_soxs_spat_solution_detlines_frac_global_extra_chart00.value.equals(nir_soxs_spat_solution_detlines_frac_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_detlines_frac_global_extra_chart01.value) and not nir_soxs_spat_solution_detlines_frac_global_extra_chart01.value.equals(nir_soxs_spat_solution_detlines_frac_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_detlines_frac_global_extra_chart"
+
+    if "nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart" in globals() and ((len(nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart.value) and not nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart.value.equals(nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_fwhm_pin_median_global_scat_chart.value) and not nir_soxs_spat_solution_fwhm_pin_median_global_scat_chart.value.equals(nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_fwhm_pin_median_global_ts2_chart.value) and not nir_soxs_spat_solution_fwhm_pin_median_global_ts2_chart.value.equals(nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_fwhm_pin_median_global_ts_chart"
+
+    if "nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart00.value) and not nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart00.value.equals(nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart01.value) and not nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart01.value.equals(nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_fwhm_pin_median_global_extra_chart"
+
+    if "nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart00.value) and not nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart00.value.equals(nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart01.value) and not nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart01.value.equals(nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_fwhm_pin_sd_global_extra_chart"
+
+    if "nir_soxs_spat_solution_goodlines_frac_global_ts_chart" in globals() and len(nir_soxs_spat_solution_goodlines_frac_global_ts_chart.value) and not nir_soxs_spat_solution_goodlines_frac_global_ts_chart.value.equals(nir_soxs_spat_solution_goodlines_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_spat_solution_goodlines_frac_global_ts_chart"
+
+    if "nir_soxs_spat_solution_pinhole_count_min_global_ts_chart" in globals() and len(nir_soxs_spat_solution_pinhole_count_min_global_ts_chart.value) and not nir_soxs_spat_solution_pinhole_count_min_global_ts_chart.value.equals(nir_soxs_spat_solution_pinhole_count_min_global_ts_chart_tab):
+        update_uuid = "nir_soxs_spat_solution_pinhole_count_min_global_ts_chart"
+
+    if "nir_soxs_spat_solution_r_pin_median_global_ts_chart" in globals() and ((len(nir_soxs_spat_solution_r_pin_median_global_ts_chart.value) and not nir_soxs_spat_solution_r_pin_median_global_ts_chart.value.equals(nir_soxs_spat_solution_r_pin_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_r_pin_median_global_scat_chart.value) and not nir_soxs_spat_solution_r_pin_median_global_scat_chart.value.equals(nir_soxs_spat_solution_r_pin_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_r_pin_median_global_ts2_chart.value) and not nir_soxs_spat_solution_r_pin_median_global_ts2_chart.value.equals(nir_soxs_spat_solution_r_pin_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_r_pin_median_global_ts_chart"
+
+    if "nir_soxs_spat_solution_r_pin_median_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_r_pin_median_global_extra_chart00.value) and not nir_soxs_spat_solution_r_pin_median_global_extra_chart00.value.equals(nir_soxs_spat_solution_r_pin_median_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_r_pin_median_global_extra_chart01.value) and not nir_soxs_spat_solution_r_pin_median_global_extra_chart01.value.equals(nir_soxs_spat_solution_r_pin_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_r_pin_median_global_extra_chart"
+
+    if "nir_soxs_spat_solution_r_pin_sd_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_r_pin_sd_global_extra_chart00.value) and not nir_soxs_spat_solution_r_pin_sd_global_extra_chart00.value.equals(nir_soxs_spat_solution_r_pin_sd_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_r_pin_sd_global_extra_chart01.value) and not nir_soxs_spat_solution_r_pin_sd_global_extra_chart01.value.equals(nir_soxs_spat_solution_r_pin_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_r_pin_sd_global_extra_chart"
+
+    if "nir_soxs_spat_solution_x_diff_median_global_ts_chart" in globals() and ((len(nir_soxs_spat_solution_x_diff_median_global_ts_chart.value) and not nir_soxs_spat_solution_x_diff_median_global_ts_chart.value.equals(nir_soxs_spat_solution_x_diff_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_median_global_scat_chart.value) and not nir_soxs_spat_solution_x_diff_median_global_scat_chart.value.equals(nir_soxs_spat_solution_x_diff_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_median_global_ts2_chart.value) and not nir_soxs_spat_solution_x_diff_median_global_ts2_chart.value.equals(nir_soxs_spat_solution_x_diff_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_diff_median_global_ts_chart"
+
+    if "nir_soxs_spat_solution_x_diff_median_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_x_diff_median_global_extra_chart00.value) and not nir_soxs_spat_solution_x_diff_median_global_extra_chart00.value.equals(nir_soxs_spat_solution_x_diff_median_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_median_global_extra_chart01.value) and not nir_soxs_spat_solution_x_diff_median_global_extra_chart01.value.equals(nir_soxs_spat_solution_x_diff_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_diff_median_global_extra_chart"
+
+    if "nir_soxs_spat_solution_x_diff_sd_global_ts_chart" in globals() and ((len(nir_soxs_spat_solution_x_diff_sd_global_ts_chart.value) and not nir_soxs_spat_solution_x_diff_sd_global_ts_chart.value.equals(nir_soxs_spat_solution_x_diff_sd_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_sd_global_scat_chart.value) and not nir_soxs_spat_solution_x_diff_sd_global_scat_chart.value.equals(nir_soxs_spat_solution_x_diff_sd_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_sd_global_ts2_chart.value) and not nir_soxs_spat_solution_x_diff_sd_global_ts2_chart.value.equals(nir_soxs_spat_solution_x_diff_sd_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_diff_sd_global_ts_chart"
+
+    if "nir_soxs_spat_solution_x_diff_sd_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_x_diff_sd_global_extra_chart00.value) and not nir_soxs_spat_solution_x_diff_sd_global_extra_chart00.value.equals(nir_soxs_spat_solution_x_diff_sd_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_sd_global_extra_chart01.value) and not nir_soxs_spat_solution_x_diff_sd_global_extra_chart01.value.equals(nir_soxs_spat_solution_x_diff_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_diff_sd_global_extra_chart"
+
+    if "nir_soxs_spat_solution_x_res_median_global_ts_chart" in globals() and ((len(nir_soxs_spat_solution_x_res_median_global_ts_chart.value) and not nir_soxs_spat_solution_x_res_median_global_ts_chart.value.equals(nir_soxs_spat_solution_x_res_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_res_median_global_scat_chart.value) and not nir_soxs_spat_solution_x_res_median_global_scat_chart.value.equals(nir_soxs_spat_solution_x_res_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_res_median_global_ts2_chart.value) and not nir_soxs_spat_solution_x_res_median_global_ts2_chart.value.equals(nir_soxs_spat_solution_x_res_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_res_median_global_ts_chart"
+
+    if "nir_soxs_spat_solution_x_res_sd_global_ts_chart" in globals() and ((len(nir_soxs_spat_solution_x_res_sd_global_ts_chart.value) and not nir_soxs_spat_solution_x_res_sd_global_ts_chart.value.equals(nir_soxs_spat_solution_x_res_sd_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_res_sd_global_scat_chart.value) and not nir_soxs_spat_solution_x_res_sd_global_scat_chart.value.equals(nir_soxs_spat_solution_x_res_sd_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_res_sd_global_ts2_chart.value) and not nir_soxs_spat_solution_x_res_sd_global_ts2_chart.value.equals(nir_soxs_spat_solution_x_res_sd_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_res_sd_global_ts_chart"
+
+    if "nir_soxs_spat_solution_xy_diff_median_global_ts_chart" in globals() and ((len(nir_soxs_spat_solution_xy_diff_median_global_ts_chart.value) and not nir_soxs_spat_solution_xy_diff_median_global_ts_chart.value.equals(nir_soxs_spat_solution_xy_diff_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_xy_diff_median_global_scat_chart.value) and not nir_soxs_spat_solution_xy_diff_median_global_scat_chart.value.equals(nir_soxs_spat_solution_xy_diff_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_xy_diff_median_global_ts2_chart.value) and not nir_soxs_spat_solution_xy_diff_median_global_ts2_chart.value.equals(nir_soxs_spat_solution_xy_diff_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_xy_diff_median_global_ts_chart"
+
+    if "nir_soxs_spat_solution_xy_diff_median_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_xy_diff_median_global_extra_chart00.value) and not nir_soxs_spat_solution_xy_diff_median_global_extra_chart00.value.equals(nir_soxs_spat_solution_xy_diff_median_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_xy_diff_median_global_extra_chart01.value) and not nir_soxs_spat_solution_xy_diff_median_global_extra_chart01.value.equals(nir_soxs_spat_solution_xy_diff_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_xy_diff_median_global_extra_chart"
+
+    if "nir_soxs_spat_solution_xy_diff_sd_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_xy_diff_sd_global_extra_chart00.value) and not nir_soxs_spat_solution_xy_diff_sd_global_extra_chart00.value.equals(nir_soxs_spat_solution_xy_diff_sd_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_xy_diff_sd_global_extra_chart01.value) and not nir_soxs_spat_solution_xy_diff_sd_global_extra_chart01.value.equals(nir_soxs_spat_solution_xy_diff_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_xy_diff_sd_global_extra_chart"
+
+    if "nir_soxs_spat_solution_xy_res_median_global_ts_chart" in globals() and ((len(nir_soxs_spat_solution_xy_res_median_global_ts_chart.value) and not nir_soxs_spat_solution_xy_res_median_global_ts_chart.value.equals(nir_soxs_spat_solution_xy_res_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_xy_res_median_global_scat_chart.value) and not nir_soxs_spat_solution_xy_res_median_global_scat_chart.value.equals(nir_soxs_spat_solution_xy_res_median_global_ts_chart_tab)) or (len(nir_soxs_spat_solution_xy_res_median_global_ts2_chart.value) and not nir_soxs_spat_solution_xy_res_median_global_ts2_chart.value.equals(nir_soxs_spat_solution_xy_res_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_xy_res_median_global_ts_chart"
+
+    if "nir_soxs_spat_solution_y_diff_median_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_y_diff_median_global_extra_chart00.value) and not nir_soxs_spat_solution_y_diff_median_global_extra_chart00.value.equals(nir_soxs_spat_solution_y_diff_median_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_y_diff_median_global_extra_chart01.value) and not nir_soxs_spat_solution_y_diff_median_global_extra_chart01.value.equals(nir_soxs_spat_solution_y_diff_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_y_diff_median_global_extra_chart"
+
+    if "nir_soxs_spat_solution_y_diff_sd_global_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_y_diff_sd_global_extra_chart00.value) and not nir_soxs_spat_solution_y_diff_sd_global_extra_chart00.value.equals(nir_soxs_spat_solution_y_diff_sd_global_extra_chart_tab)) or (len(nir_soxs_spat_solution_y_diff_sd_global_extra_chart01.value) and not nir_soxs_spat_solution_y_diff_sd_global_extra_chart01.value.equals(nir_soxs_spat_solution_y_diff_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_y_diff_sd_global_extra_chart"
+
+    if "nir_soxs_disp_solution_cpath_temp_global_ts_chart" in globals() and len(nir_soxs_disp_solution_cpath_temp_global_ts_chart.value) and not nir_soxs_disp_solution_cpath_temp_global_ts_chart.value.equals(nir_soxs_disp_solution_cpath_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_disp_solution_cpath_temp_global_ts_chart"
+
+    if "nir_soxs_disp_solution_detector_temp_global_ts_chart" in globals() and len(nir_soxs_disp_solution_detector_temp_global_ts_chart.value) and not nir_soxs_disp_solution_detector_temp_global_ts_chart.value.equals(nir_soxs_disp_solution_detector_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_disp_solution_detector_temp_global_ts_chart"
+
+    if "nir_soxs_disp_solution_detlines_frac_global_ts_chart" in globals() and len(nir_soxs_disp_solution_detlines_frac_global_ts_chart.value) and not nir_soxs_disp_solution_detlines_frac_global_ts_chart.value.equals(nir_soxs_disp_solution_detlines_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_disp_solution_detlines_frac_global_ts_chart"
+
+    if "nir_soxs_disp_solution_detlines_frac_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_detlines_frac_global_extra_chart00.value) and not nir_soxs_disp_solution_detlines_frac_global_extra_chart00.value.equals(nir_soxs_disp_solution_detlines_frac_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_detlines_frac_global_extra_chart01.value) and not nir_soxs_disp_solution_detlines_frac_global_extra_chart01.value.equals(nir_soxs_disp_solution_detlines_frac_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_detlines_frac_global_extra_chart"
+
+    if "nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart" in globals() and ((len(nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart.value) and not nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart.value.equals(nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value) and not nir_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value.equals(nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value) and not nir_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value.equals(nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_fwhm_pin_median_global_ts_chart"
+
+    if "nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart00.value) and not nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart00.value.equals(nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart01.value) and not nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart01.value.equals(nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_fwhm_pin_median_global_extra_chart"
+
+    if "nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart00.value) and not nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart00.value.equals(nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart01.value) and not nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart01.value.equals(nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_fwhm_pin_sd_global_extra_chart"
+
+    if "nir_soxs_disp_solution_r_pin_median_global_ts_chart" in globals() and ((len(nir_soxs_disp_solution_r_pin_median_global_ts_chart.value) and not nir_soxs_disp_solution_r_pin_median_global_ts_chart.value.equals(nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_r_pin_median_global_scat_chart.value) and not nir_soxs_disp_solution_r_pin_median_global_scat_chart.value.equals(nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_r_pin_median_global_ts2_chart.value) and not nir_soxs_disp_solution_r_pin_median_global_ts2_chart.value.equals(nir_soxs_disp_solution_r_pin_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_r_pin_median_global_ts_chart"
+
+    if "nir_soxs_disp_solution_r_pin_median_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_r_pin_median_global_extra_chart00.value) and not nir_soxs_disp_solution_r_pin_median_global_extra_chart00.value.equals(nir_soxs_disp_solution_r_pin_median_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_r_pin_median_global_extra_chart01.value) and not nir_soxs_disp_solution_r_pin_median_global_extra_chart01.value.equals(nir_soxs_disp_solution_r_pin_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_r_pin_median_global_extra_chart"
+
+    if "nir_soxs_disp_solution_r_pin_sd_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_r_pin_sd_global_extra_chart00.value) and not nir_soxs_disp_solution_r_pin_sd_global_extra_chart00.value.equals(nir_soxs_disp_solution_r_pin_sd_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_r_pin_sd_global_extra_chart01.value) and not nir_soxs_disp_solution_r_pin_sd_global_extra_chart01.value.equals(nir_soxs_disp_solution_r_pin_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_r_pin_sd_global_extra_chart"
+
+    if "nir_soxs_disp_solution_x_diff_median_global_ts_chart" in globals() and ((len(nir_soxs_disp_solution_x_diff_median_global_ts_chart.value) and not nir_soxs_disp_solution_x_diff_median_global_ts_chart.value.equals(nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_median_global_scat_chart.value) and not nir_soxs_disp_solution_x_diff_median_global_scat_chart.value.equals(nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_median_global_ts2_chart.value) and not nir_soxs_disp_solution_x_diff_median_global_ts2_chart.value.equals(nir_soxs_disp_solution_x_diff_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_diff_median_global_ts_chart"
+
+    if "nir_soxs_disp_solution_x_diff_median_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_x_diff_median_global_extra_chart00.value) and not nir_soxs_disp_solution_x_diff_median_global_extra_chart00.value.equals(nir_soxs_disp_solution_x_diff_median_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_median_global_extra_chart01.value) and not nir_soxs_disp_solution_x_diff_median_global_extra_chart01.value.equals(nir_soxs_disp_solution_x_diff_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_diff_median_global_extra_chart"
+
+    if "nir_soxs_disp_solution_x_diff_sd_global_ts_chart" in globals() and ((len(nir_soxs_disp_solution_x_diff_sd_global_ts_chart.value) and not nir_soxs_disp_solution_x_diff_sd_global_ts_chart.value.equals(nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_sd_global_scat_chart.value) and not nir_soxs_disp_solution_x_diff_sd_global_scat_chart.value.equals(nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_sd_global_ts2_chart.value) and not nir_soxs_disp_solution_x_diff_sd_global_ts2_chart.value.equals(nir_soxs_disp_solution_x_diff_sd_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_diff_sd_global_ts_chart"
+
+    if "nir_soxs_disp_solution_x_diff_sd_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_x_diff_sd_global_extra_chart00.value) and not nir_soxs_disp_solution_x_diff_sd_global_extra_chart00.value.equals(nir_soxs_disp_solution_x_diff_sd_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_sd_global_extra_chart01.value) and not nir_soxs_disp_solution_x_diff_sd_global_extra_chart01.value.equals(nir_soxs_disp_solution_x_diff_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_diff_sd_global_extra_chart"
+
+    if "nir_soxs_disp_solution_x_res_median_global_ts_chart" in globals() and ((len(nir_soxs_disp_solution_x_res_median_global_ts_chart.value) and not nir_soxs_disp_solution_x_res_median_global_ts_chart.value.equals(nir_soxs_disp_solution_x_res_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_res_median_global_scat_chart.value) and not nir_soxs_disp_solution_x_res_median_global_scat_chart.value.equals(nir_soxs_disp_solution_x_res_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_res_median_global_ts2_chart.value) and not nir_soxs_disp_solution_x_res_median_global_ts2_chart.value.equals(nir_soxs_disp_solution_x_res_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_res_median_global_ts_chart"
+
+    if "nir_soxs_disp_solution_x_res_sd_global_ts_chart" in globals() and ((len(nir_soxs_disp_solution_x_res_sd_global_ts_chart.value) and not nir_soxs_disp_solution_x_res_sd_global_ts_chart.value.equals(nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_res_sd_global_scat_chart.value) and not nir_soxs_disp_solution_x_res_sd_global_scat_chart.value.equals(nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_res_sd_global_ts2_chart.value) and not nir_soxs_disp_solution_x_res_sd_global_ts2_chart.value.equals(nir_soxs_disp_solution_x_res_sd_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_res_sd_global_ts_chart"
+
+    if "nir_soxs_disp_solution_xy_diff_median_global_ts_chart" in globals() and ((len(nir_soxs_disp_solution_xy_diff_median_global_ts_chart.value) and not nir_soxs_disp_solution_xy_diff_median_global_ts_chart.value.equals(nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_xy_diff_median_global_scat_chart.value) and not nir_soxs_disp_solution_xy_diff_median_global_scat_chart.value.equals(nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_xy_diff_median_global_ts2_chart.value) and not nir_soxs_disp_solution_xy_diff_median_global_ts2_chart.value.equals(nir_soxs_disp_solution_xy_diff_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_xy_diff_median_global_ts_chart"
+
+    if "nir_soxs_disp_solution_xy_diff_median_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_xy_diff_median_global_extra_chart00.value) and not nir_soxs_disp_solution_xy_diff_median_global_extra_chart00.value.equals(nir_soxs_disp_solution_xy_diff_median_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_xy_diff_median_global_extra_chart01.value) and not nir_soxs_disp_solution_xy_diff_median_global_extra_chart01.value.equals(nir_soxs_disp_solution_xy_diff_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_xy_diff_median_global_extra_chart"
+
+    if "nir_soxs_disp_solution_xy_diff_sd_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_xy_diff_sd_global_extra_chart00.value) and not nir_soxs_disp_solution_xy_diff_sd_global_extra_chart00.value.equals(nir_soxs_disp_solution_xy_diff_sd_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_xy_diff_sd_global_extra_chart01.value) and not nir_soxs_disp_solution_xy_diff_sd_global_extra_chart01.value.equals(nir_soxs_disp_solution_xy_diff_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_xy_diff_sd_global_extra_chart"
+
+    if "nir_soxs_disp_solution_xy_res_median_global_ts_chart" in globals() and ((len(nir_soxs_disp_solution_xy_res_median_global_ts_chart.value) and not nir_soxs_disp_solution_xy_res_median_global_ts_chart.value.equals(nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_xy_res_median_global_scat_chart.value) and not nir_soxs_disp_solution_xy_res_median_global_scat_chart.value.equals(nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab)) or (len(nir_soxs_disp_solution_xy_res_median_global_ts2_chart.value) and not nir_soxs_disp_solution_xy_res_median_global_ts2_chart.value.equals(nir_soxs_disp_solution_xy_res_median_global_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_xy_res_median_global_ts_chart"
+
+    if "nir_soxs_disp_solution_y_diff_median_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_y_diff_median_global_extra_chart00.value) and not nir_soxs_disp_solution_y_diff_median_global_extra_chart00.value.equals(nir_soxs_disp_solution_y_diff_median_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_y_diff_median_global_extra_chart01.value) and not nir_soxs_disp_solution_y_diff_median_global_extra_chart01.value.equals(nir_soxs_disp_solution_y_diff_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_y_diff_median_global_extra_chart"
+
+    if "nir_soxs_disp_solution_y_diff_sd_global_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_y_diff_sd_global_extra_chart00.value) and not nir_soxs_disp_solution_y_diff_sd_global_extra_chart00.value.equals(nir_soxs_disp_solution_y_diff_sd_global_extra_chart_tab)) or (len(nir_soxs_disp_solution_y_diff_sd_global_extra_chart01.value) and not nir_soxs_disp_solution_y_diff_sd_global_extra_chart01.value.equals(nir_soxs_disp_solution_y_diff_sd_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_y_diff_sd_global_extra_chart"
+
+    if "nir_soxs_mdark_cpath_temp_global_ts_chart" in globals() and len(nir_soxs_mdark_cpath_temp_global_ts_chart.value) and not nir_soxs_mdark_cpath_temp_global_ts_chart.value.equals(nir_soxs_mdark_cpath_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mdark_cpath_temp_global_ts_chart"
+
+    if "nir_soxs_mdark_detector_temp_global_ts_chart" in globals() and len(nir_soxs_mdark_detector_temp_global_ts_chart.value) and not nir_soxs_mdark_detector_temp_global_ts_chart.value.equals(nir_soxs_mdark_detector_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mdark_detector_temp_global_ts_chart"
+
+    if "nir_soxs_mdark_hotpix_frac_global_ts_chart" in globals() and len(nir_soxs_mdark_hotpix_frac_global_ts_chart.value) and not nir_soxs_mdark_hotpix_frac_global_ts_chart.value.equals(nir_soxs_mdark_hotpix_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mdark_hotpix_frac_global_ts_chart"
+
+    if "nir_soxs_mdark_hotpix_frac_global_extra_chart00" in globals() and ((len(nir_soxs_mdark_hotpix_frac_global_extra_chart00.value) and not nir_soxs_mdark_hotpix_frac_global_extra_chart00.value.equals(nir_soxs_mdark_hotpix_frac_global_extra_chart_tab)) or (len(nir_soxs_mdark_hotpix_frac_global_extra_chart01.value) and not nir_soxs_mdark_hotpix_frac_global_extra_chart01.value.equals(nir_soxs_mdark_hotpix_frac_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_mdark_hotpix_frac_global_extra_chart"
+
+    if "nir_soxs_mdark_mdark_median_global_ts_chart" in globals() and len(nir_soxs_mdark_mdark_median_global_ts_chart.value) and not nir_soxs_mdark_mdark_median_global_ts_chart.value.equals(nir_soxs_mdark_mdark_median_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mdark_mdark_median_global_ts_chart"
+
+    if "nir_soxs_mdark_mdark_median_global_extra_chart00" in globals() and ((len(nir_soxs_mdark_mdark_median_global_extra_chart00.value) and not nir_soxs_mdark_mdark_median_global_extra_chart00.value.equals(nir_soxs_mdark_mdark_median_global_extra_chart_tab)) or (len(nir_soxs_mdark_mdark_median_global_extra_chart01.value) and not nir_soxs_mdark_mdark_median_global_extra_chart01.value.equals(nir_soxs_mdark_mdark_median_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_mdark_mdark_median_global_extra_chart"
+
+    if "nir_soxs_mdark_raw_ron_global_ts_chart" in globals() and len(nir_soxs_mdark_raw_ron_global_ts_chart.value) and not nir_soxs_mdark_raw_ron_global_ts_chart.value.equals(nir_soxs_mdark_raw_ron_global_ts_chart_tab):
+        update_uuid = "nir_soxs_mdark_raw_ron_global_ts_chart"
+
+    if "nir_soxs_mdark_raw_ron_global_extra_chart00" in globals() and ((len(nir_soxs_mdark_raw_ron_global_extra_chart00.value) and not nir_soxs_mdark_raw_ron_global_extra_chart00.value.equals(nir_soxs_mdark_raw_ron_global_extra_chart_tab)) or (len(nir_soxs_mdark_raw_ron_global_extra_chart01.value) and not nir_soxs_mdark_raw_ron_global_extra_chart01.value.equals(nir_soxs_mdark_raw_ron_global_extra_chart_tab))):
+        update_uuid = "nir_soxs_mdark_raw_ron_global_extra_chart"
+
+    if "nir_soxs_order_centres_cpath_temp_global_ts_chart" in globals() and len(nir_soxs_order_centres_cpath_temp_global_ts_chart.value) and not nir_soxs_order_centres_cpath_temp_global_ts_chart.value.equals(nir_soxs_order_centres_cpath_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_order_centres_cpath_temp_global_ts_chart"
+
+    if "nir_soxs_order_centres_detector_temp_global_ts_chart" in globals() and len(nir_soxs_order_centres_detector_temp_global_ts_chart.value) and not nir_soxs_order_centres_detector_temp_global_ts_chart.value.equals(nir_soxs_order_centres_detector_temp_global_ts_chart_tab):
+        update_uuid = "nir_soxs_order_centres_detector_temp_global_ts_chart"
+
+    if "nir_soxs_order_centres_n_orders_global_ts_chart" in globals() and len(nir_soxs_order_centres_n_orders_global_ts_chart.value) and not nir_soxs_order_centres_n_orders_global_ts_chart.value.equals(nir_soxs_order_centres_n_orders_global_ts_chart_tab):
+        update_uuid = "nir_soxs_order_centres_n_orders_global_ts_chart"
+
+    if "nir_soxs_order_centres_samples_det_frac_global_ts_chart" in globals() and len(nir_soxs_order_centres_samples_det_frac_global_ts_chart.value) and not nir_soxs_order_centres_samples_det_frac_global_ts_chart.value.equals(nir_soxs_order_centres_samples_det_frac_global_ts_chart_tab):
+        update_uuid = "nir_soxs_order_centres_samples_det_frac_global_ts_chart"
+
+    if "nir_soxs_order_centres_y_res_sd_global_ts_chart" in globals() and len(nir_soxs_order_centres_y_res_sd_global_ts_chart.value) and not nir_soxs_order_centres_y_res_sd_global_ts_chart.value.equals(nir_soxs_order_centres_y_res_sd_global_ts_chart_tab):
+        update_uuid = "nir_soxs_order_centres_y_res_sd_global_ts_chart"
+
+    if "nir_soxs_nod_std_badpix_frac_global_ts_chart" in globals() and len(nir_soxs_nod_std_badpix_frac_global_ts_chart.value) and not nir_soxs_nod_std_badpix_frac_global_ts_chart.value.equals(nir_soxs_nod_std_badpix_frac_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_badpix_frac_global_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_badpix_frac_global_extra_chart00.value) and not nir_soxs_nod_std_badpix_frac_global_extra_chart00.value.equals(nir_soxs_nod_std_badpix_frac_global_extra_chart_tab)) or (len(nir_soxs_nod_std_badpix_frac_global_extra_chart01.value) and not nir_soxs_nod_std_badpix_frac_global_extra_chart01.value.equals(nir_soxs_nod_std_badpix_frac_global_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_badpix_frac_global_extra_chart"
-                    
-    if len(nir_soxs_nod_std_cpath_temp_global_ts_chart.value) and not nir_soxs_nod_std_cpath_temp_global_ts_chart.value.equals(nir_soxs_nod_std_cpath_temp_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_cpath_temp_global_ts_chart" in globals() and len(nir_soxs_nod_std_cpath_temp_global_ts_chart.value) and not nir_soxs_nod_std_cpath_temp_global_ts_chart.value.equals(nir_soxs_nod_std_cpath_temp_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_cpath_temp_global_ts_chart"
-                    
-    if len(nir_soxs_nod_std_detector_temp_global_ts_chart.value) and not nir_soxs_nod_std_detector_temp_global_ts_chart.value.equals(nir_soxs_nod_std_detector_temp_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_detector_temp_global_ts_chart" in globals() and len(nir_soxs_nod_std_detector_temp_global_ts_chart.value) and not nir_soxs_nod_std_detector_temp_global_ts_chart.value.equals(nir_soxs_nod_std_detector_temp_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_detector_temp_global_ts_chart"
-                    
-    if len(nir_soxs_nod_std_eff_median_global_ts_chart.value) and not nir_soxs_nod_std_eff_median_global_ts_chart.value.equals(nir_soxs_nod_std_eff_median_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_eff_median_global_ts_chart" in globals() and len(nir_soxs_nod_std_eff_median_global_ts_chart.value) and not nir_soxs_nod_std_eff_median_global_ts_chart.value.equals(nir_soxs_nod_std_eff_median_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_eff_median_global_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_eff_median_global_extra_chart00.value) and not nir_soxs_nod_std_eff_median_global_extra_chart00.value.equals(nir_soxs_nod_std_eff_median_global_extra_chart_tab)) or (len(nir_soxs_nod_std_eff_median_global_extra_chart01.value) and not nir_soxs_nod_std_eff_median_global_extra_chart01.value.equals(nir_soxs_nod_std_eff_median_global_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_eff_median_global_extra_chart"
-                    
-    if len(nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart.value) and not nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart.value.equals(nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart" in globals() and len(nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart.value) and not nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart.value.equals(nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_inner_order_pix_mean_global_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart00.value) and not nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart00.value.equals(nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart_tab)) or (len(nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart01.value) and not nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart01.value.equals(nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_inner_order_pix_mean_global_extra_chart"
-                    
-    if len(nir_soxs_nod_std_n_orders_global_ts_chart.value) and not nir_soxs_nod_std_n_orders_global_ts_chart.value.equals(nir_soxs_nod_std_n_orders_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_n_orders_global_ts_chart" in globals() and len(nir_soxs_nod_std_n_orders_global_ts_chart.value) and not nir_soxs_nod_std_n_orders_global_ts_chart.value.equals(nir_soxs_nod_std_n_orders_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_n_orders_global_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_n_orders_global_extra_chart00.value) and not nir_soxs_nod_std_n_orders_global_extra_chart00.value.equals(nir_soxs_nod_std_n_orders_global_extra_chart_tab)) or (len(nir_soxs_nod_std_n_orders_global_extra_chart01.value) and not nir_soxs_nod_std_n_orders_global_extra_chart01.value.equals(nir_soxs_nod_std_n_orders_global_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_n_orders_global_extra_chart"
-                    
-    if len(nir_soxs_nod_std_samples_clip_frac_global_ts_chart.value) and not nir_soxs_nod_std_samples_clip_frac_global_ts_chart.value.equals(nir_soxs_nod_std_samples_clip_frac_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_samples_clip_frac_global_ts_chart" in globals() and len(nir_soxs_nod_std_samples_clip_frac_global_ts_chart.value) and not nir_soxs_nod_std_samples_clip_frac_global_ts_chart.value.equals(nir_soxs_nod_std_samples_clip_frac_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_samples_clip_frac_global_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_samples_clip_frac_global_extra_chart00.value) and not nir_soxs_nod_std_samples_clip_frac_global_extra_chart00.value.equals(nir_soxs_nod_std_samples_clip_frac_global_extra_chart_tab)) or (len(nir_soxs_nod_std_samples_clip_frac_global_extra_chart01.value) and not nir_soxs_nod_std_samples_clip_frac_global_extra_chart01.value.equals(nir_soxs_nod_std_samples_clip_frac_global_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_samples_clip_frac_global_extra_chart"
-                    
-    if len(nir_soxs_nod_std_samples_det_frac_global_ts_chart.value) and not nir_soxs_nod_std_samples_det_frac_global_ts_chart.value.equals(nir_soxs_nod_std_samples_det_frac_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_samples_det_frac_global_ts_chart" in globals() and len(nir_soxs_nod_std_samples_det_frac_global_ts_chart.value) and not nir_soxs_nod_std_samples_det_frac_global_ts_chart.value.equals(nir_soxs_nod_std_samples_det_frac_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_samples_det_frac_global_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_samples_det_frac_global_extra_chart00.value) and not nir_soxs_nod_std_samples_det_frac_global_extra_chart00.value.equals(nir_soxs_nod_std_samples_det_frac_global_extra_chart_tab)) or (len(nir_soxs_nod_std_samples_det_frac_global_extra_chart01.value) and not nir_soxs_nod_std_samples_det_frac_global_extra_chart01.value.equals(nir_soxs_nod_std_samples_det_frac_global_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_samples_det_frac_global_extra_chart"
-                    
-    if len(nir_soxs_nod_std_snr_median_global_ts_chart.value) and not nir_soxs_nod_std_snr_median_global_ts_chart.value.equals(nir_soxs_nod_std_snr_median_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_snr_median_global_ts_chart" in globals() and len(nir_soxs_nod_std_snr_median_global_ts_chart.value) and not nir_soxs_nod_std_snr_median_global_ts_chart.value.equals(nir_soxs_nod_std_snr_median_global_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_snr_median_global_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_snr_median_global_extra_chart00.value) and not nir_soxs_nod_std_snr_median_global_extra_chart00.value.equals(nir_soxs_nod_std_snr_median_global_extra_chart_tab)) or (len(nir_soxs_nod_std_snr_median_global_extra_chart01.value) and not nir_soxs_nod_std_snr_median_global_extra_chart01.value.equals(nir_soxs_nod_std_snr_median_global_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_snr_median_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_badpix_frac_global_ts_chart.value) and not vis_soxs_nod_std_badpix_frac_global_ts_chart.value.equals(vis_soxs_nod_std_badpix_frac_global_ts_chart_tab):
+
+    if "nir_soxs_nod_std_y_res_median_global_ts_chart" in globals() and len(nir_soxs_nod_std_y_res_median_global_ts_chart.value) and not nir_soxs_nod_std_y_res_median_global_ts_chart.value.equals(nir_soxs_nod_std_y_res_median_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_std_y_res_median_global_ts_chart"
+
+    if "nir_soxs_nod_std_y_res_sd_global_ts_chart" in globals() and len(nir_soxs_nod_std_y_res_sd_global_ts_chart.value) and not nir_soxs_nod_std_y_res_sd_global_ts_chart.value.equals(nir_soxs_nod_std_y_res_sd_global_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_std_y_res_sd_global_ts_chart"
+
+    if "vis_soxs_nod_badpix_frac_global_ts_chart" in globals() and len(vis_soxs_nod_badpix_frac_global_ts_chart.value) and not vis_soxs_nod_badpix_frac_global_ts_chart.value.equals(vis_soxs_nod_badpix_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_badpix_frac_global_ts_chart"
+
+    if "vis_soxs_nod_cpath_temp_global_ts_chart" in globals() and len(vis_soxs_nod_cpath_temp_global_ts_chart.value) and not vis_soxs_nod_cpath_temp_global_ts_chart.value.equals(vis_soxs_nod_cpath_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_cpath_temp_global_ts_chart"
+
+    if "vis_soxs_nod_detector_temp_global_ts_chart" in globals() and len(vis_soxs_nod_detector_temp_global_ts_chart.value) and not vis_soxs_nod_detector_temp_global_ts_chart.value.equals(vis_soxs_nod_detector_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_detector_temp_global_ts_chart"
+
+    if "vis_soxs_nod_inner_order_pix_mean_global_ts_chart" in globals() and len(vis_soxs_nod_inner_order_pix_mean_global_ts_chart.value) and not vis_soxs_nod_inner_order_pix_mean_global_ts_chart.value.equals(vis_soxs_nod_inner_order_pix_mean_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_inner_order_pix_mean_global_ts_chart"
+
+    if "vis_soxs_nod_n_orders_global_ts_chart" in globals() and len(vis_soxs_nod_n_orders_global_ts_chart.value) and not vis_soxs_nod_n_orders_global_ts_chart.value.equals(vis_soxs_nod_n_orders_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_n_orders_global_ts_chart"
+
+    if "vis_soxs_nod_samples_clip_frac_global_ts_chart" in globals() and len(vis_soxs_nod_samples_clip_frac_global_ts_chart.value) and not vis_soxs_nod_samples_clip_frac_global_ts_chart.value.equals(vis_soxs_nod_samples_clip_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_samples_clip_frac_global_ts_chart"
+
+    if "vis_soxs_nod_samples_det_frac_global_ts_chart" in globals() and len(vis_soxs_nod_samples_det_frac_global_ts_chart.value) and not vis_soxs_nod_samples_det_frac_global_ts_chart.value.equals(vis_soxs_nod_samples_det_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_samples_det_frac_global_ts_chart"
+
+    if "vis_soxs_nod_snr_median_global_ts_chart" in globals() and len(vis_soxs_nod_snr_median_global_ts_chart.value) and not vis_soxs_nod_snr_median_global_ts_chart.value.equals(vis_soxs_nod_snr_median_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_snr_median_global_ts_chart"
+
+    if "vis_soxs_nod_x_res_median_global_ts_chart" in globals() and len(vis_soxs_nod_x_res_median_global_ts_chart.value) and not vis_soxs_nod_x_res_median_global_ts_chart.value.equals(vis_soxs_nod_x_res_median_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_x_res_median_global_ts_chart"
+
+    if "vis_soxs_nod_x_res_sd_global_ts_chart" in globals() and len(vis_soxs_nod_x_res_sd_global_ts_chart.value) and not vis_soxs_nod_x_res_sd_global_ts_chart.value.equals(vis_soxs_nod_x_res_sd_global_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_x_res_sd_global_ts_chart"
+
+    if "vis_soxs_order_centres_cpath_temp_global_ts_chart" in globals() and len(vis_soxs_order_centres_cpath_temp_global_ts_chart.value) and not vis_soxs_order_centres_cpath_temp_global_ts_chart.value.equals(vis_soxs_order_centres_cpath_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_order_centres_cpath_temp_global_ts_chart"
+
+    if "vis_soxs_order_centres_detector_temp_global_ts_chart" in globals() and len(vis_soxs_order_centres_detector_temp_global_ts_chart.value) and not vis_soxs_order_centres_detector_temp_global_ts_chart.value.equals(vis_soxs_order_centres_detector_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_order_centres_detector_temp_global_ts_chart"
+
+    if "vis_soxs_order_centres_n_orders_global_ts_chart" in globals() and len(vis_soxs_order_centres_n_orders_global_ts_chart.value) and not vis_soxs_order_centres_n_orders_global_ts_chart.value.equals(vis_soxs_order_centres_n_orders_global_ts_chart_tab):
+        update_uuid = "vis_soxs_order_centres_n_orders_global_ts_chart"
+
+    if "vis_soxs_order_centres_samples_det_frac_global_ts_chart" in globals() and len(vis_soxs_order_centres_samples_det_frac_global_ts_chart.value) and not vis_soxs_order_centres_samples_det_frac_global_ts_chart.value.equals(vis_soxs_order_centres_samples_det_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_order_centres_samples_det_frac_global_ts_chart"
+
+    if "vis_soxs_order_centres_x_res_sd_global_ts_chart" in globals() and len(vis_soxs_order_centres_x_res_sd_global_ts_chart.value) and not vis_soxs_order_centres_x_res_sd_global_ts_chart.value.equals(vis_soxs_order_centres_x_res_sd_global_ts_chart_tab):
+        update_uuid = "vis_soxs_order_centres_x_res_sd_global_ts_chart"
+
+    if "vis_soxs_mbias_badpix_frac_global_ts_chart" in globals() and len(vis_soxs_mbias_badpix_frac_global_ts_chart.value) and not vis_soxs_mbias_badpix_frac_global_ts_chart.value.equals(vis_soxs_mbias_badpix_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mbias_badpix_frac_global_ts_chart"
+
+    if "vis_soxs_mbias_cpath_temp_global_ts_chart" in globals() and len(vis_soxs_mbias_cpath_temp_global_ts_chart.value) and not vis_soxs_mbias_cpath_temp_global_ts_chart.value.equals(vis_soxs_mbias_cpath_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mbias_cpath_temp_global_ts_chart"
+
+    if "vis_soxs_mbias_detector_temp_global_ts_chart" in globals() and len(vis_soxs_mbias_detector_temp_global_ts_chart.value) and not vis_soxs_mbias_detector_temp_global_ts_chart.value.equals(vis_soxs_mbias_detector_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mbias_detector_temp_global_ts_chart"
+
+    if "vis_soxs_mbias_fpn_fracmax_global_ts_chart" in globals() and len(vis_soxs_mbias_fpn_fracmax_global_ts_chart.value) and not vis_soxs_mbias_fpn_fracmax_global_ts_chart.value.equals(vis_soxs_mbias_fpn_fracmax_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mbias_fpn_fracmax_global_ts_chart"
+
+    if "vis_soxs_mbias_master_ron_global_ts_chart" in globals() and len(vis_soxs_mbias_master_ron_global_ts_chart.value) and not vis_soxs_mbias_master_ron_global_ts_chart.value.equals(vis_soxs_mbias_master_ron_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mbias_master_ron_global_ts_chart"
+
+    if "vis_soxs_mbias_master_ron_global_extra_chart00" in globals() and ((len(vis_soxs_mbias_master_ron_global_extra_chart00.value) and not vis_soxs_mbias_master_ron_global_extra_chart00.value.equals(vis_soxs_mbias_master_ron_global_extra_chart_tab)) or (len(vis_soxs_mbias_master_ron_global_extra_chart01.value) and not vis_soxs_mbias_master_ron_global_extra_chart01.value.equals(vis_soxs_mbias_master_ron_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_mbias_master_ron_global_extra_chart"
+
+    if "vis_soxs_mbias_mbias_median_global_ts_chart" in globals() and len(vis_soxs_mbias_mbias_median_global_ts_chart.value) and not vis_soxs_mbias_mbias_median_global_ts_chart.value.equals(vis_soxs_mbias_mbias_median_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mbias_mbias_median_global_ts_chart"
+
+    if "vis_soxs_mbias_raw_ron_global_ts_chart" in globals() and len(vis_soxs_mbias_raw_ron_global_ts_chart.value) and not vis_soxs_mbias_raw_ron_global_ts_chart.value.equals(vis_soxs_mbias_raw_ron_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mbias_raw_ron_global_ts_chart"
+
+    if "vis_soxs_mbias_raw_ron_global_extra_chart00" in globals() and ((len(vis_soxs_mbias_raw_ron_global_extra_chart00.value) and not vis_soxs_mbias_raw_ron_global_extra_chart00.value.equals(vis_soxs_mbias_raw_ron_global_extra_chart_tab)) or (len(vis_soxs_mbias_raw_ron_global_extra_chart01.value) and not vis_soxs_mbias_raw_ron_global_extra_chart01.value.equals(vis_soxs_mbias_raw_ron_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_mbias_raw_ron_global_extra_chart"
+
+    if "vis_soxs_mbias_structx_global_ts_chart" in globals() and ((len(vis_soxs_mbias_structx_global_ts_chart.value) and not vis_soxs_mbias_structx_global_ts_chart.value.equals(vis_soxs_mbias_structx_global_ts_chart_tab)) or (len(vis_soxs_mbias_structx_global_scat_chart.value) and not vis_soxs_mbias_structx_global_scat_chart.value.equals(vis_soxs_mbias_structx_global_ts_chart_tab)) or (len(vis_soxs_mbias_structx_global_ts2_chart.value) and not vis_soxs_mbias_structx_global_ts2_chart.value.equals(vis_soxs_mbias_structx_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_mbias_structx_global_ts_chart"
+
+    if "vis_soxs_spat_solution_cpath_temp_global_ts_chart" in globals() and len(vis_soxs_spat_solution_cpath_temp_global_ts_chart.value) and not vis_soxs_spat_solution_cpath_temp_global_ts_chart.value.equals(vis_soxs_spat_solution_cpath_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_spat_solution_cpath_temp_global_ts_chart"
+
+    if "vis_soxs_spat_solution_detector_temp_global_ts_chart" in globals() and len(vis_soxs_spat_solution_detector_temp_global_ts_chart.value) and not vis_soxs_spat_solution_detector_temp_global_ts_chart.value.equals(vis_soxs_spat_solution_detector_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_spat_solution_detector_temp_global_ts_chart"
+
+    if "vis_soxs_spat_solution_detlines_frac_global_ts_chart" in globals() and len(vis_soxs_spat_solution_detlines_frac_global_ts_chart.value) and not vis_soxs_spat_solution_detlines_frac_global_ts_chart.value.equals(vis_soxs_spat_solution_detlines_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_spat_solution_detlines_frac_global_ts_chart"
+
+    if "vis_soxs_spat_solution_detlines_frac_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_detlines_frac_global_extra_chart00.value) and not vis_soxs_spat_solution_detlines_frac_global_extra_chart00.value.equals(vis_soxs_spat_solution_detlines_frac_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_detlines_frac_global_extra_chart01.value) and not vis_soxs_spat_solution_detlines_frac_global_extra_chart01.value.equals(vis_soxs_spat_solution_detlines_frac_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_detlines_frac_global_extra_chart"
+
+    if "vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart" in globals() and ((len(vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart.value) and not vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart.value.equals(vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_fwhm_pin_median_global_scat_chart.value) and not vis_soxs_spat_solution_fwhm_pin_median_global_scat_chart.value.equals(vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_fwhm_pin_median_global_ts2_chart.value) and not vis_soxs_spat_solution_fwhm_pin_median_global_ts2_chart.value.equals(vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_fwhm_pin_median_global_ts_chart"
+
+    if "vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart00.value) and not vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart00.value.equals(vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart01.value) and not vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart01.value.equals(vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_fwhm_pin_median_global_extra_chart"
+
+    if "vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart00.value) and not vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart00.value.equals(vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart01.value) and not vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart01.value.equals(vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_fwhm_pin_sd_global_extra_chart"
+
+    if "vis_soxs_spat_solution_goodlines_frac_global_ts_chart" in globals() and len(vis_soxs_spat_solution_goodlines_frac_global_ts_chart.value) and not vis_soxs_spat_solution_goodlines_frac_global_ts_chart.value.equals(vis_soxs_spat_solution_goodlines_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_spat_solution_goodlines_frac_global_ts_chart"
+
+    if "vis_soxs_spat_solution_pinhole_count_min_global_ts_chart" in globals() and len(vis_soxs_spat_solution_pinhole_count_min_global_ts_chart.value) and not vis_soxs_spat_solution_pinhole_count_min_global_ts_chart.value.equals(vis_soxs_spat_solution_pinhole_count_min_global_ts_chart_tab):
+        update_uuid = "vis_soxs_spat_solution_pinhole_count_min_global_ts_chart"
+
+    if "vis_soxs_spat_solution_r_pin_median_global_ts_chart" in globals() and ((len(vis_soxs_spat_solution_r_pin_median_global_ts_chart.value) and not vis_soxs_spat_solution_r_pin_median_global_ts_chart.value.equals(vis_soxs_spat_solution_r_pin_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_r_pin_median_global_scat_chart.value) and not vis_soxs_spat_solution_r_pin_median_global_scat_chart.value.equals(vis_soxs_spat_solution_r_pin_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_r_pin_median_global_ts2_chart.value) and not vis_soxs_spat_solution_r_pin_median_global_ts2_chart.value.equals(vis_soxs_spat_solution_r_pin_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_r_pin_median_global_ts_chart"
+
+    if "vis_soxs_spat_solution_r_pin_median_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_r_pin_median_global_extra_chart00.value) and not vis_soxs_spat_solution_r_pin_median_global_extra_chart00.value.equals(vis_soxs_spat_solution_r_pin_median_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_r_pin_median_global_extra_chart01.value) and not vis_soxs_spat_solution_r_pin_median_global_extra_chart01.value.equals(vis_soxs_spat_solution_r_pin_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_r_pin_median_global_extra_chart"
+
+    if "vis_soxs_spat_solution_r_pin_sd_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_r_pin_sd_global_extra_chart00.value) and not vis_soxs_spat_solution_r_pin_sd_global_extra_chart00.value.equals(vis_soxs_spat_solution_r_pin_sd_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_r_pin_sd_global_extra_chart01.value) and not vis_soxs_spat_solution_r_pin_sd_global_extra_chart01.value.equals(vis_soxs_spat_solution_r_pin_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_r_pin_sd_global_extra_chart"
+
+    if "vis_soxs_spat_solution_x_diff_median_global_ts_chart" in globals() and ((len(vis_soxs_spat_solution_x_diff_median_global_ts_chart.value) and not vis_soxs_spat_solution_x_diff_median_global_ts_chart.value.equals(vis_soxs_spat_solution_x_diff_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_median_global_scat_chart.value) and not vis_soxs_spat_solution_x_diff_median_global_scat_chart.value.equals(vis_soxs_spat_solution_x_diff_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_median_global_ts2_chart.value) and not vis_soxs_spat_solution_x_diff_median_global_ts2_chart.value.equals(vis_soxs_spat_solution_x_diff_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_diff_median_global_ts_chart"
+
+    if "vis_soxs_spat_solution_x_diff_median_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_x_diff_median_global_extra_chart00.value) and not vis_soxs_spat_solution_x_diff_median_global_extra_chart00.value.equals(vis_soxs_spat_solution_x_diff_median_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_median_global_extra_chart01.value) and not vis_soxs_spat_solution_x_diff_median_global_extra_chart01.value.equals(vis_soxs_spat_solution_x_diff_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_diff_median_global_extra_chart"
+
+    if "vis_soxs_spat_solution_x_diff_sd_global_ts_chart" in globals() and ((len(vis_soxs_spat_solution_x_diff_sd_global_ts_chart.value) and not vis_soxs_spat_solution_x_diff_sd_global_ts_chart.value.equals(vis_soxs_spat_solution_x_diff_sd_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_sd_global_scat_chart.value) and not vis_soxs_spat_solution_x_diff_sd_global_scat_chart.value.equals(vis_soxs_spat_solution_x_diff_sd_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_sd_global_ts2_chart.value) and not vis_soxs_spat_solution_x_diff_sd_global_ts2_chart.value.equals(vis_soxs_spat_solution_x_diff_sd_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_diff_sd_global_ts_chart"
+
+    if "vis_soxs_spat_solution_x_diff_sd_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_x_diff_sd_global_extra_chart00.value) and not vis_soxs_spat_solution_x_diff_sd_global_extra_chart00.value.equals(vis_soxs_spat_solution_x_diff_sd_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_sd_global_extra_chart01.value) and not vis_soxs_spat_solution_x_diff_sd_global_extra_chart01.value.equals(vis_soxs_spat_solution_x_diff_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_diff_sd_global_extra_chart"
+
+    if "vis_soxs_spat_solution_x_res_median_global_ts_chart" in globals() and ((len(vis_soxs_spat_solution_x_res_median_global_ts_chart.value) and not vis_soxs_spat_solution_x_res_median_global_ts_chart.value.equals(vis_soxs_spat_solution_x_res_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_res_median_global_scat_chart.value) and not vis_soxs_spat_solution_x_res_median_global_scat_chart.value.equals(vis_soxs_spat_solution_x_res_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_res_median_global_ts2_chart.value) and not vis_soxs_spat_solution_x_res_median_global_ts2_chart.value.equals(vis_soxs_spat_solution_x_res_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_res_median_global_ts_chart"
+
+    if "vis_soxs_spat_solution_x_res_sd_global_ts_chart" in globals() and ((len(vis_soxs_spat_solution_x_res_sd_global_ts_chart.value) and not vis_soxs_spat_solution_x_res_sd_global_ts_chart.value.equals(vis_soxs_spat_solution_x_res_sd_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_res_sd_global_scat_chart.value) and not vis_soxs_spat_solution_x_res_sd_global_scat_chart.value.equals(vis_soxs_spat_solution_x_res_sd_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_res_sd_global_ts2_chart.value) and not vis_soxs_spat_solution_x_res_sd_global_ts2_chart.value.equals(vis_soxs_spat_solution_x_res_sd_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_res_sd_global_ts_chart"
+
+    if "vis_soxs_spat_solution_xy_diff_median_global_ts_chart" in globals() and ((len(vis_soxs_spat_solution_xy_diff_median_global_ts_chart.value) and not vis_soxs_spat_solution_xy_diff_median_global_ts_chart.value.equals(vis_soxs_spat_solution_xy_diff_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_xy_diff_median_global_scat_chart.value) and not vis_soxs_spat_solution_xy_diff_median_global_scat_chart.value.equals(vis_soxs_spat_solution_xy_diff_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_xy_diff_median_global_ts2_chart.value) and not vis_soxs_spat_solution_xy_diff_median_global_ts2_chart.value.equals(vis_soxs_spat_solution_xy_diff_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_xy_diff_median_global_ts_chart"
+
+    if "vis_soxs_spat_solution_xy_diff_median_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_xy_diff_median_global_extra_chart00.value) and not vis_soxs_spat_solution_xy_diff_median_global_extra_chart00.value.equals(vis_soxs_spat_solution_xy_diff_median_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_xy_diff_median_global_extra_chart01.value) and not vis_soxs_spat_solution_xy_diff_median_global_extra_chart01.value.equals(vis_soxs_spat_solution_xy_diff_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_xy_diff_median_global_extra_chart"
+
+    if "vis_soxs_spat_solution_xy_diff_sd_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_xy_diff_sd_global_extra_chart00.value) and not vis_soxs_spat_solution_xy_diff_sd_global_extra_chart00.value.equals(vis_soxs_spat_solution_xy_diff_sd_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_xy_diff_sd_global_extra_chart01.value) and not vis_soxs_spat_solution_xy_diff_sd_global_extra_chart01.value.equals(vis_soxs_spat_solution_xy_diff_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_xy_diff_sd_global_extra_chart"
+
+    if "vis_soxs_spat_solution_xy_res_median_global_ts_chart" in globals() and ((len(vis_soxs_spat_solution_xy_res_median_global_ts_chart.value) and not vis_soxs_spat_solution_xy_res_median_global_ts_chart.value.equals(vis_soxs_spat_solution_xy_res_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_xy_res_median_global_scat_chart.value) and not vis_soxs_spat_solution_xy_res_median_global_scat_chart.value.equals(vis_soxs_spat_solution_xy_res_median_global_ts_chart_tab)) or (len(vis_soxs_spat_solution_xy_res_median_global_ts2_chart.value) and not vis_soxs_spat_solution_xy_res_median_global_ts2_chart.value.equals(vis_soxs_spat_solution_xy_res_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_xy_res_median_global_ts_chart"
+
+    if "vis_soxs_spat_solution_y_diff_median_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_y_diff_median_global_extra_chart00.value) and not vis_soxs_spat_solution_y_diff_median_global_extra_chart00.value.equals(vis_soxs_spat_solution_y_diff_median_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_y_diff_median_global_extra_chart01.value) and not vis_soxs_spat_solution_y_diff_median_global_extra_chart01.value.equals(vis_soxs_spat_solution_y_diff_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_y_diff_median_global_extra_chart"
+
+    if "vis_soxs_spat_solution_y_diff_sd_global_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_y_diff_sd_global_extra_chart00.value) and not vis_soxs_spat_solution_y_diff_sd_global_extra_chart00.value.equals(vis_soxs_spat_solution_y_diff_sd_global_extra_chart_tab)) or (len(vis_soxs_spat_solution_y_diff_sd_global_extra_chart01.value) and not vis_soxs_spat_solution_y_diff_sd_global_extra_chart01.value.equals(vis_soxs_spat_solution_y_diff_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_y_diff_sd_global_extra_chart"
+
+    if "vis_soxs_disp_solution_cpath_temp_global_ts_chart" in globals() and len(vis_soxs_disp_solution_cpath_temp_global_ts_chart.value) and not vis_soxs_disp_solution_cpath_temp_global_ts_chart.value.equals(vis_soxs_disp_solution_cpath_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_disp_solution_cpath_temp_global_ts_chart"
+
+    if "vis_soxs_disp_solution_detector_temp_global_ts_chart" in globals() and len(vis_soxs_disp_solution_detector_temp_global_ts_chart.value) and not vis_soxs_disp_solution_detector_temp_global_ts_chart.value.equals(vis_soxs_disp_solution_detector_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_disp_solution_detector_temp_global_ts_chart"
+
+    if "vis_soxs_disp_solution_detlines_frac_global_ts_chart" in globals() and len(vis_soxs_disp_solution_detlines_frac_global_ts_chart.value) and not vis_soxs_disp_solution_detlines_frac_global_ts_chart.value.equals(vis_soxs_disp_solution_detlines_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_disp_solution_detlines_frac_global_ts_chart"
+
+    if "vis_soxs_disp_solution_detlines_frac_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_detlines_frac_global_extra_chart00.value) and not vis_soxs_disp_solution_detlines_frac_global_extra_chart00.value.equals(vis_soxs_disp_solution_detlines_frac_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_detlines_frac_global_extra_chart01.value) and not vis_soxs_disp_solution_detlines_frac_global_extra_chart01.value.equals(vis_soxs_disp_solution_detlines_frac_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_detlines_frac_global_extra_chart"
+
+    if "vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart" in globals() and ((len(vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart.value) and not vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart.value.equals(vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value) and not vis_soxs_disp_solution_fwhm_pin_median_global_scat_chart.value.equals(vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value) and not vis_soxs_disp_solution_fwhm_pin_median_global_ts2_chart.value.equals(vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_fwhm_pin_median_global_ts_chart"
+
+    if "vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart00.value) and not vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart00.value.equals(vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart01.value) and not vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart01.value.equals(vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_fwhm_pin_median_global_extra_chart"
+
+    if "vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart00.value) and not vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart00.value.equals(vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart01.value) and not vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart01.value.equals(vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_fwhm_pin_sd_global_extra_chart"
+
+    if "vis_soxs_disp_solution_r_pin_median_global_ts_chart" in globals() and ((len(vis_soxs_disp_solution_r_pin_median_global_ts_chart.value) and not vis_soxs_disp_solution_r_pin_median_global_ts_chart.value.equals(vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_r_pin_median_global_scat_chart.value) and not vis_soxs_disp_solution_r_pin_median_global_scat_chart.value.equals(vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_r_pin_median_global_ts2_chart.value) and not vis_soxs_disp_solution_r_pin_median_global_ts2_chart.value.equals(vis_soxs_disp_solution_r_pin_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_r_pin_median_global_ts_chart"
+
+    if "vis_soxs_disp_solution_r_pin_median_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_r_pin_median_global_extra_chart00.value) and not vis_soxs_disp_solution_r_pin_median_global_extra_chart00.value.equals(vis_soxs_disp_solution_r_pin_median_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_r_pin_median_global_extra_chart01.value) and not vis_soxs_disp_solution_r_pin_median_global_extra_chart01.value.equals(vis_soxs_disp_solution_r_pin_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_r_pin_median_global_extra_chart"
+
+    if "vis_soxs_disp_solution_r_pin_sd_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_r_pin_sd_global_extra_chart00.value) and not vis_soxs_disp_solution_r_pin_sd_global_extra_chart00.value.equals(vis_soxs_disp_solution_r_pin_sd_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_r_pin_sd_global_extra_chart01.value) and not vis_soxs_disp_solution_r_pin_sd_global_extra_chart01.value.equals(vis_soxs_disp_solution_r_pin_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_r_pin_sd_global_extra_chart"
+
+    if "vis_soxs_disp_solution_x_diff_median_global_ts_chart" in globals() and ((len(vis_soxs_disp_solution_x_diff_median_global_ts_chart.value) and not vis_soxs_disp_solution_x_diff_median_global_ts_chart.value.equals(vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_median_global_scat_chart.value) and not vis_soxs_disp_solution_x_diff_median_global_scat_chart.value.equals(vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_median_global_ts2_chart.value) and not vis_soxs_disp_solution_x_diff_median_global_ts2_chart.value.equals(vis_soxs_disp_solution_x_diff_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_diff_median_global_ts_chart"
+
+    if "vis_soxs_disp_solution_x_diff_median_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_x_diff_median_global_extra_chart00.value) and not vis_soxs_disp_solution_x_diff_median_global_extra_chart00.value.equals(vis_soxs_disp_solution_x_diff_median_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_median_global_extra_chart01.value) and not vis_soxs_disp_solution_x_diff_median_global_extra_chart01.value.equals(vis_soxs_disp_solution_x_diff_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_diff_median_global_extra_chart"
+
+    if "vis_soxs_disp_solution_x_diff_sd_global_ts_chart" in globals() and ((len(vis_soxs_disp_solution_x_diff_sd_global_ts_chart.value) and not vis_soxs_disp_solution_x_diff_sd_global_ts_chart.value.equals(vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_sd_global_scat_chart.value) and not vis_soxs_disp_solution_x_diff_sd_global_scat_chart.value.equals(vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_sd_global_ts2_chart.value) and not vis_soxs_disp_solution_x_diff_sd_global_ts2_chart.value.equals(vis_soxs_disp_solution_x_diff_sd_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_diff_sd_global_ts_chart"
+
+    if "vis_soxs_disp_solution_x_diff_sd_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_x_diff_sd_global_extra_chart00.value) and not vis_soxs_disp_solution_x_diff_sd_global_extra_chart00.value.equals(vis_soxs_disp_solution_x_diff_sd_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_sd_global_extra_chart01.value) and not vis_soxs_disp_solution_x_diff_sd_global_extra_chart01.value.equals(vis_soxs_disp_solution_x_diff_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_diff_sd_global_extra_chart"
+
+    if "vis_soxs_disp_solution_x_res_median_global_ts_chart" in globals() and ((len(vis_soxs_disp_solution_x_res_median_global_ts_chart.value) and not vis_soxs_disp_solution_x_res_median_global_ts_chart.value.equals(vis_soxs_disp_solution_x_res_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_res_median_global_scat_chart.value) and not vis_soxs_disp_solution_x_res_median_global_scat_chart.value.equals(vis_soxs_disp_solution_x_res_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_res_median_global_ts2_chart.value) and not vis_soxs_disp_solution_x_res_median_global_ts2_chart.value.equals(vis_soxs_disp_solution_x_res_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_res_median_global_ts_chart"
+
+    if "vis_soxs_disp_solution_x_res_sd_global_ts_chart" in globals() and ((len(vis_soxs_disp_solution_x_res_sd_global_ts_chart.value) and not vis_soxs_disp_solution_x_res_sd_global_ts_chart.value.equals(vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_res_sd_global_scat_chart.value) and not vis_soxs_disp_solution_x_res_sd_global_scat_chart.value.equals(vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_res_sd_global_ts2_chart.value) and not vis_soxs_disp_solution_x_res_sd_global_ts2_chart.value.equals(vis_soxs_disp_solution_x_res_sd_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_res_sd_global_ts_chart"
+
+    if "vis_soxs_disp_solution_xy_diff_median_global_ts_chart" in globals() and ((len(vis_soxs_disp_solution_xy_diff_median_global_ts_chart.value) and not vis_soxs_disp_solution_xy_diff_median_global_ts_chart.value.equals(vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_xy_diff_median_global_scat_chart.value) and not vis_soxs_disp_solution_xy_diff_median_global_scat_chart.value.equals(vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_xy_diff_median_global_ts2_chart.value) and not vis_soxs_disp_solution_xy_diff_median_global_ts2_chart.value.equals(vis_soxs_disp_solution_xy_diff_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_xy_diff_median_global_ts_chart"
+
+    if "vis_soxs_disp_solution_xy_diff_median_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_xy_diff_median_global_extra_chart00.value) and not vis_soxs_disp_solution_xy_diff_median_global_extra_chart00.value.equals(vis_soxs_disp_solution_xy_diff_median_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_xy_diff_median_global_extra_chart01.value) and not vis_soxs_disp_solution_xy_diff_median_global_extra_chart01.value.equals(vis_soxs_disp_solution_xy_diff_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_xy_diff_median_global_extra_chart"
+
+    if "vis_soxs_disp_solution_xy_diff_sd_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_xy_diff_sd_global_extra_chart00.value) and not vis_soxs_disp_solution_xy_diff_sd_global_extra_chart00.value.equals(vis_soxs_disp_solution_xy_diff_sd_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_xy_diff_sd_global_extra_chart01.value) and not vis_soxs_disp_solution_xy_diff_sd_global_extra_chart01.value.equals(vis_soxs_disp_solution_xy_diff_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_xy_diff_sd_global_extra_chart"
+
+    if "vis_soxs_disp_solution_xy_res_median_global_ts_chart" in globals() and ((len(vis_soxs_disp_solution_xy_res_median_global_ts_chart.value) and not vis_soxs_disp_solution_xy_res_median_global_ts_chart.value.equals(vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_xy_res_median_global_scat_chart.value) and not vis_soxs_disp_solution_xy_res_median_global_scat_chart.value.equals(vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab)) or (len(vis_soxs_disp_solution_xy_res_median_global_ts2_chart.value) and not vis_soxs_disp_solution_xy_res_median_global_ts2_chart.value.equals(vis_soxs_disp_solution_xy_res_median_global_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_xy_res_median_global_ts_chart"
+
+    if "vis_soxs_disp_solution_y_diff_median_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_y_diff_median_global_extra_chart00.value) and not vis_soxs_disp_solution_y_diff_median_global_extra_chart00.value.equals(vis_soxs_disp_solution_y_diff_median_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_y_diff_median_global_extra_chart01.value) and not vis_soxs_disp_solution_y_diff_median_global_extra_chart01.value.equals(vis_soxs_disp_solution_y_diff_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_y_diff_median_global_extra_chart"
+
+    if "vis_soxs_disp_solution_y_diff_sd_global_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_y_diff_sd_global_extra_chart00.value) and not vis_soxs_disp_solution_y_diff_sd_global_extra_chart00.value.equals(vis_soxs_disp_solution_y_diff_sd_global_extra_chart_tab)) or (len(vis_soxs_disp_solution_y_diff_sd_global_extra_chart01.value) and not vis_soxs_disp_solution_y_diff_sd_global_extra_chart01.value.equals(vis_soxs_disp_solution_y_diff_sd_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_y_diff_sd_global_extra_chart"
+
+    if "vis_soxs_mflat_coldpix_frac_global_ts_chart" in globals() and len(vis_soxs_mflat_coldpix_frac_global_ts_chart.value) and not vis_soxs_mflat_coldpix_frac_global_ts_chart.value.equals(vis_soxs_mflat_coldpix_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mflat_coldpix_frac_global_ts_chart"
+
+    if "vis_soxs_mflat_cpath_temp_global_ts_chart" in globals() and len(vis_soxs_mflat_cpath_temp_global_ts_chart.value) and not vis_soxs_mflat_cpath_temp_global_ts_chart.value.equals(vis_soxs_mflat_cpath_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mflat_cpath_temp_global_ts_chart"
+
+    if "vis_soxs_mflat_detector_temp_global_ts_chart" in globals() and len(vis_soxs_mflat_detector_temp_global_ts_chart.value) and not vis_soxs_mflat_detector_temp_global_ts_chart.value.equals(vis_soxs_mflat_detector_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mflat_detector_temp_global_ts_chart"
+
+    if "vis_soxs_mflat_inner_order_pix_mean_global_ts_chart" in globals() and len(vis_soxs_mflat_inner_order_pix_mean_global_ts_chart.value) and not vis_soxs_mflat_inner_order_pix_mean_global_ts_chart.value.equals(vis_soxs_mflat_inner_order_pix_mean_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mflat_inner_order_pix_mean_global_ts_chart"
+
+    if "vis_soxs_mflat_ordexp10_global_ts_chart" in globals() and len(vis_soxs_mflat_ordexp10_global_ts_chart.value) and not vis_soxs_mflat_ordexp10_global_ts_chart.value.equals(vis_soxs_mflat_ordexp10_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mflat_ordexp10_global_ts_chart"
+
+    if "vis_soxs_mflat_ordexp50_global_ts_chart" in globals() and len(vis_soxs_mflat_ordexp50_global_ts_chart.value) and not vis_soxs_mflat_ordexp50_global_ts_chart.value.equals(vis_soxs_mflat_ordexp50_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mflat_ordexp50_global_ts_chart"
+
+    if "vis_soxs_mflat_ordexp90_global_ts_chart" in globals() and len(vis_soxs_mflat_ordexp90_global_ts_chart.value) and not vis_soxs_mflat_ordexp90_global_ts_chart.value.equals(vis_soxs_mflat_ordexp90_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mflat_ordexp90_global_ts_chart"
+
+    if "vis_soxs_mflat_x_res_sd_global_ts_chart" in globals() and len(vis_soxs_mflat_x_res_sd_global_ts_chart.value) and not vis_soxs_mflat_x_res_sd_global_ts_chart.value.equals(vis_soxs_mflat_x_res_sd_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mflat_x_res_sd_global_ts_chart"
+
+    if "vis_soxs_nod_std_badpix_frac_global_ts_chart" in globals() and len(vis_soxs_nod_std_badpix_frac_global_ts_chart.value) and not vis_soxs_nod_std_badpix_frac_global_ts_chart.value.equals(vis_soxs_nod_std_badpix_frac_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_badpix_frac_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_badpix_frac_global_extra_chart00.value) and not vis_soxs_nod_std_badpix_frac_global_extra_chart00.value.equals(vis_soxs_nod_std_badpix_frac_global_extra_chart_tab)) or (len(vis_soxs_nod_std_badpix_frac_global_extra_chart01.value) and not vis_soxs_nod_std_badpix_frac_global_extra_chart01.value.equals(vis_soxs_nod_std_badpix_frac_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_badpix_frac_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_cpath_temp_global_ts_chart.value) and not vis_soxs_nod_std_cpath_temp_global_ts_chart.value.equals(vis_soxs_nod_std_cpath_temp_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_cpath_temp_global_ts_chart" in globals() and len(vis_soxs_nod_std_cpath_temp_global_ts_chart.value) and not vis_soxs_nod_std_cpath_temp_global_ts_chart.value.equals(vis_soxs_nod_std_cpath_temp_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_cpath_temp_global_ts_chart"
-                    
-    if len(vis_soxs_nod_std_detector_temp_global_ts_chart.value) and not vis_soxs_nod_std_detector_temp_global_ts_chart.value.equals(vis_soxs_nod_std_detector_temp_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_detector_temp_global_ts_chart" in globals() and len(vis_soxs_nod_std_detector_temp_global_ts_chart.value) and not vis_soxs_nod_std_detector_temp_global_ts_chart.value.equals(vis_soxs_nod_std_detector_temp_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_detector_temp_global_ts_chart"
-                    
-    if len(vis_soxs_nod_std_eff_median_global_ts_chart.value) and not vis_soxs_nod_std_eff_median_global_ts_chart.value.equals(vis_soxs_nod_std_eff_median_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_eff_median_global_ts_chart" in globals() and len(vis_soxs_nod_std_eff_median_global_ts_chart.value) and not vis_soxs_nod_std_eff_median_global_ts_chart.value.equals(vis_soxs_nod_std_eff_median_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_eff_median_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_eff_median_global_extra_chart00.value) and not vis_soxs_nod_std_eff_median_global_extra_chart00.value.equals(vis_soxs_nod_std_eff_median_global_extra_chart_tab)) or (len(vis_soxs_nod_std_eff_median_global_extra_chart01.value) and not vis_soxs_nod_std_eff_median_global_extra_chart01.value.equals(vis_soxs_nod_std_eff_median_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_eff_median_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart.value) and not vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart.value.equals(vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart" in globals() and len(vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart.value) and not vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart.value.equals(vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_inner_order_pix_mean_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart00.value) and not vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart00.value.equals(vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart_tab)) or (len(vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart01.value) and not vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart01.value.equals(vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_inner_order_pix_mean_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_n_orders_global_ts_chart.value) and not vis_soxs_nod_std_n_orders_global_ts_chart.value.equals(vis_soxs_nod_std_n_orders_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_n_orders_global_ts_chart" in globals() and len(vis_soxs_nod_std_n_orders_global_ts_chart.value) and not vis_soxs_nod_std_n_orders_global_ts_chart.value.equals(vis_soxs_nod_std_n_orders_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_n_orders_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_n_orders_global_extra_chart00.value) and not vis_soxs_nod_std_n_orders_global_extra_chart00.value.equals(vis_soxs_nod_std_n_orders_global_extra_chart_tab)) or (len(vis_soxs_nod_std_n_orders_global_extra_chart01.value) and not vis_soxs_nod_std_n_orders_global_extra_chart01.value.equals(vis_soxs_nod_std_n_orders_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_n_orders_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_samples_clip_frac_global_ts_chart.value) and not vis_soxs_nod_std_samples_clip_frac_global_ts_chart.value.equals(vis_soxs_nod_std_samples_clip_frac_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_samples_clip_frac_global_ts_chart" in globals() and len(vis_soxs_nod_std_samples_clip_frac_global_ts_chart.value) and not vis_soxs_nod_std_samples_clip_frac_global_ts_chart.value.equals(vis_soxs_nod_std_samples_clip_frac_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_samples_clip_frac_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_samples_clip_frac_global_extra_chart00.value) and not vis_soxs_nod_std_samples_clip_frac_global_extra_chart00.value.equals(vis_soxs_nod_std_samples_clip_frac_global_extra_chart_tab)) or (len(vis_soxs_nod_std_samples_clip_frac_global_extra_chart01.value) and not vis_soxs_nod_std_samples_clip_frac_global_extra_chart01.value.equals(vis_soxs_nod_std_samples_clip_frac_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_samples_clip_frac_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_samples_det_frac_global_ts_chart.value) and not vis_soxs_nod_std_samples_det_frac_global_ts_chart.value.equals(vis_soxs_nod_std_samples_det_frac_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_samples_det_frac_global_ts_chart" in globals() and len(vis_soxs_nod_std_samples_det_frac_global_ts_chart.value) and not vis_soxs_nod_std_samples_det_frac_global_ts_chart.value.equals(vis_soxs_nod_std_samples_det_frac_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_samples_det_frac_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_samples_det_frac_global_extra_chart00.value) and not vis_soxs_nod_std_samples_det_frac_global_extra_chart00.value.equals(vis_soxs_nod_std_samples_det_frac_global_extra_chart_tab)) or (len(vis_soxs_nod_std_samples_det_frac_global_extra_chart01.value) and not vis_soxs_nod_std_samples_det_frac_global_extra_chart01.value.equals(vis_soxs_nod_std_samples_det_frac_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_samples_det_frac_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_snr_median_global_ts_chart.value) and not vis_soxs_nod_std_snr_median_global_ts_chart.value.equals(vis_soxs_nod_std_snr_median_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_snr_median_global_ts_chart" in globals() and len(vis_soxs_nod_std_snr_median_global_ts_chart.value) and not vis_soxs_nod_std_snr_median_global_ts_chart.value.equals(vis_soxs_nod_std_snr_median_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_snr_median_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_snr_median_global_extra_chart00.value) and not vis_soxs_nod_std_snr_median_global_extra_chart00.value.equals(vis_soxs_nod_std_snr_median_global_extra_chart_tab)) or (len(vis_soxs_nod_std_snr_median_global_extra_chart01.value) and not vis_soxs_nod_std_snr_median_global_extra_chart01.value.equals(vis_soxs_nod_std_snr_median_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_snr_median_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_x_res_median_global_ts_chart.value) and not vis_soxs_nod_std_x_res_median_global_ts_chart.value.equals(vis_soxs_nod_std_x_res_median_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_x_res_median_global_ts_chart" in globals() and len(vis_soxs_nod_std_x_res_median_global_ts_chart.value) and not vis_soxs_nod_std_x_res_median_global_ts_chart.value.equals(vis_soxs_nod_std_x_res_median_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_x_res_median_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_x_res_median_global_extra_chart00.value) and not vis_soxs_nod_std_x_res_median_global_extra_chart00.value.equals(vis_soxs_nod_std_x_res_median_global_extra_chart_tab)) or (len(vis_soxs_nod_std_x_res_median_global_extra_chart01.value) and not vis_soxs_nod_std_x_res_median_global_extra_chart01.value.equals(vis_soxs_nod_std_x_res_median_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_x_res_median_global_extra_chart"
-                    
-    if len(vis_soxs_nod_std_x_res_sd_global_ts_chart.value) and not vis_soxs_nod_std_x_res_sd_global_ts_chart.value.equals(vis_soxs_nod_std_x_res_sd_global_ts_chart_tab):
+
+    if "vis_soxs_nod_std_x_res_sd_global_ts_chart" in globals() and len(vis_soxs_nod_std_x_res_sd_global_ts_chart.value) and not vis_soxs_nod_std_x_res_sd_global_ts_chart.value.equals(vis_soxs_nod_std_x_res_sd_global_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_x_res_sd_global_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_x_res_sd_global_extra_chart00.value) and not vis_soxs_nod_std_x_res_sd_global_extra_chart00.value.equals(vis_soxs_nod_std_x_res_sd_global_extra_chart_tab)) or (len(vis_soxs_nod_std_x_res_sd_global_extra_chart01.value) and not vis_soxs_nod_std_x_res_sd_global_extra_chart01.value.equals(vis_soxs_nod_std_x_res_sd_global_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_x_res_sd_global_extra_chart"
-                    
-    if len(nir_soxs_nod_std_eff_median_order_ts_chart.value) and not nir_soxs_nod_std_eff_median_order_ts_chart.value.equals(nir_soxs_nod_std_eff_median_order_ts_chart_tab):
+
+    if "vis_soxs_mdark_cpath_temp_global_ts_chart" in globals() and len(vis_soxs_mdark_cpath_temp_global_ts_chart.value) and not vis_soxs_mdark_cpath_temp_global_ts_chart.value.equals(vis_soxs_mdark_cpath_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mdark_cpath_temp_global_ts_chart"
+
+    if "vis_soxs_mdark_detector_temp_global_ts_chart" in globals() and len(vis_soxs_mdark_detector_temp_global_ts_chart.value) and not vis_soxs_mdark_detector_temp_global_ts_chart.value.equals(vis_soxs_mdark_detector_temp_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mdark_detector_temp_global_ts_chart"
+
+    if "vis_soxs_mdark_hotpix_frac_global_ts_chart" in globals() and len(vis_soxs_mdark_hotpix_frac_global_ts_chart.value) and not vis_soxs_mdark_hotpix_frac_global_ts_chart.value.equals(vis_soxs_mdark_hotpix_frac_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mdark_hotpix_frac_global_ts_chart"
+
+    if "vis_soxs_mdark_hotpix_frac_global_extra_chart00" in globals() and ((len(vis_soxs_mdark_hotpix_frac_global_extra_chart00.value) and not vis_soxs_mdark_hotpix_frac_global_extra_chart00.value.equals(vis_soxs_mdark_hotpix_frac_global_extra_chart_tab)) or (len(vis_soxs_mdark_hotpix_frac_global_extra_chart01.value) and not vis_soxs_mdark_hotpix_frac_global_extra_chart01.value.equals(vis_soxs_mdark_hotpix_frac_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_mdark_hotpix_frac_global_extra_chart"
+
+    if "vis_soxs_mdark_mdark_median_global_ts_chart" in globals() and len(vis_soxs_mdark_mdark_median_global_ts_chart.value) and not vis_soxs_mdark_mdark_median_global_ts_chart.value.equals(vis_soxs_mdark_mdark_median_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mdark_mdark_median_global_ts_chart"
+
+    if "vis_soxs_mdark_mdark_median_global_extra_chart00" in globals() and ((len(vis_soxs_mdark_mdark_median_global_extra_chart00.value) and not vis_soxs_mdark_mdark_median_global_extra_chart00.value.equals(vis_soxs_mdark_mdark_median_global_extra_chart_tab)) or (len(vis_soxs_mdark_mdark_median_global_extra_chart01.value) and not vis_soxs_mdark_mdark_median_global_extra_chart01.value.equals(vis_soxs_mdark_mdark_median_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_mdark_mdark_median_global_extra_chart"
+
+    if "vis_soxs_mdark_raw_ron_global_ts_chart" in globals() and len(vis_soxs_mdark_raw_ron_global_ts_chart.value) and not vis_soxs_mdark_raw_ron_global_ts_chart.value.equals(vis_soxs_mdark_raw_ron_global_ts_chart_tab):
+        update_uuid = "vis_soxs_mdark_raw_ron_global_ts_chart"
+
+    if "vis_soxs_mdark_raw_ron_global_extra_chart00" in globals() and ((len(vis_soxs_mdark_raw_ron_global_extra_chart00.value) and not vis_soxs_mdark_raw_ron_global_extra_chart00.value.equals(vis_soxs_mdark_raw_ron_global_extra_chart_tab)) or (len(vis_soxs_mdark_raw_ron_global_extra_chart01.value) and not vis_soxs_mdark_raw_ron_global_extra_chart01.value.equals(vis_soxs_mdark_raw_ron_global_extra_chart_tab))):
+        update_uuid = "vis_soxs_mdark_raw_ron_global_extra_chart"
+
+    if "nir_soxs_nod_snr_median_order_ts_chart" in globals() and len(nir_soxs_nod_snr_median_order_ts_chart.value) and not nir_soxs_nod_snr_median_order_ts_chart.value.equals(nir_soxs_nod_snr_median_order_ts_chart_tab):
+        update_uuid = "nir_soxs_nod_snr_median_order_ts_chart"
+
+    if "nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart" in globals() and ((len(nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart.value) and not nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart.value.equals(nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_fwhm_pin_median_order_scat_chart.value) and not nir_soxs_spat_solution_fwhm_pin_median_order_scat_chart.value.equals(nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_fwhm_pin_median_order_ts2_chart.value) and not nir_soxs_spat_solution_fwhm_pin_median_order_ts2_chart.value.equals(nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_fwhm_pin_median_order_ts_chart"
+
+    if "nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart00.value) and not nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart00.value.equals(nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart01.value) and not nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart01.value.equals(nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_fwhm_pin_median_order_extra_chart"
+
+    if "nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart00.value) and not nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart00.value.equals(nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart01.value) and not nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart01.value.equals(nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_fwhm_pin_sd_order_extra_chart"
+
+    if "nir_soxs_spat_solution_r_pin_median_order_ts_chart" in globals() and ((len(nir_soxs_spat_solution_r_pin_median_order_ts_chart.value) and not nir_soxs_spat_solution_r_pin_median_order_ts_chart.value.equals(nir_soxs_spat_solution_r_pin_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_r_pin_median_order_scat_chart.value) and not nir_soxs_spat_solution_r_pin_median_order_scat_chart.value.equals(nir_soxs_spat_solution_r_pin_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_r_pin_median_order_ts2_chart.value) and not nir_soxs_spat_solution_r_pin_median_order_ts2_chart.value.equals(nir_soxs_spat_solution_r_pin_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_r_pin_median_order_ts_chart"
+
+    if "nir_soxs_spat_solution_r_pin_median_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_r_pin_median_order_extra_chart00.value) and not nir_soxs_spat_solution_r_pin_median_order_extra_chart00.value.equals(nir_soxs_spat_solution_r_pin_median_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_r_pin_median_order_extra_chart01.value) and not nir_soxs_spat_solution_r_pin_median_order_extra_chart01.value.equals(nir_soxs_spat_solution_r_pin_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_r_pin_median_order_extra_chart"
+
+    if "nir_soxs_spat_solution_r_pin_sd_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_r_pin_sd_order_extra_chart00.value) and not nir_soxs_spat_solution_r_pin_sd_order_extra_chart00.value.equals(nir_soxs_spat_solution_r_pin_sd_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_r_pin_sd_order_extra_chart01.value) and not nir_soxs_spat_solution_r_pin_sd_order_extra_chart01.value.equals(nir_soxs_spat_solution_r_pin_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_r_pin_sd_order_extra_chart"
+
+    if "nir_soxs_spat_solution_x_diff_median_order_ts_chart" in globals() and ((len(nir_soxs_spat_solution_x_diff_median_order_ts_chart.value) and not nir_soxs_spat_solution_x_diff_median_order_ts_chart.value.equals(nir_soxs_spat_solution_x_diff_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_median_order_scat_chart.value) and not nir_soxs_spat_solution_x_diff_median_order_scat_chart.value.equals(nir_soxs_spat_solution_x_diff_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_median_order_ts2_chart.value) and not nir_soxs_spat_solution_x_diff_median_order_ts2_chart.value.equals(nir_soxs_spat_solution_x_diff_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_diff_median_order_ts_chart"
+
+    if "nir_soxs_spat_solution_x_diff_median_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_x_diff_median_order_extra_chart00.value) and not nir_soxs_spat_solution_x_diff_median_order_extra_chart00.value.equals(nir_soxs_spat_solution_x_diff_median_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_median_order_extra_chart01.value) and not nir_soxs_spat_solution_x_diff_median_order_extra_chart01.value.equals(nir_soxs_spat_solution_x_diff_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_diff_median_order_extra_chart"
+
+    if "nir_soxs_spat_solution_x_diff_sd_order_ts_chart" in globals() and ((len(nir_soxs_spat_solution_x_diff_sd_order_ts_chart.value) and not nir_soxs_spat_solution_x_diff_sd_order_ts_chart.value.equals(nir_soxs_spat_solution_x_diff_sd_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_sd_order_scat_chart.value) and not nir_soxs_spat_solution_x_diff_sd_order_scat_chart.value.equals(nir_soxs_spat_solution_x_diff_sd_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_sd_order_ts2_chart.value) and not nir_soxs_spat_solution_x_diff_sd_order_ts2_chart.value.equals(nir_soxs_spat_solution_x_diff_sd_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_diff_sd_order_ts_chart"
+
+    if "nir_soxs_spat_solution_x_diff_sd_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_x_diff_sd_order_extra_chart00.value) and not nir_soxs_spat_solution_x_diff_sd_order_extra_chart00.value.equals(nir_soxs_spat_solution_x_diff_sd_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_x_diff_sd_order_extra_chart01.value) and not nir_soxs_spat_solution_x_diff_sd_order_extra_chart01.value.equals(nir_soxs_spat_solution_x_diff_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_diff_sd_order_extra_chart"
+
+    if "nir_soxs_spat_solution_x_res_median_order_ts_chart" in globals() and ((len(nir_soxs_spat_solution_x_res_median_order_ts_chart.value) and not nir_soxs_spat_solution_x_res_median_order_ts_chart.value.equals(nir_soxs_spat_solution_x_res_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_res_median_order_scat_chart.value) and not nir_soxs_spat_solution_x_res_median_order_scat_chart.value.equals(nir_soxs_spat_solution_x_res_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_res_median_order_ts2_chart.value) and not nir_soxs_spat_solution_x_res_median_order_ts2_chart.value.equals(nir_soxs_spat_solution_x_res_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_res_median_order_ts_chart"
+
+    if "nir_soxs_spat_solution_x_res_sd_order_ts_chart" in globals() and ((len(nir_soxs_spat_solution_x_res_sd_order_ts_chart.value) and not nir_soxs_spat_solution_x_res_sd_order_ts_chart.value.equals(nir_soxs_spat_solution_x_res_sd_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_res_sd_order_scat_chart.value) and not nir_soxs_spat_solution_x_res_sd_order_scat_chart.value.equals(nir_soxs_spat_solution_x_res_sd_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_x_res_sd_order_ts2_chart.value) and not nir_soxs_spat_solution_x_res_sd_order_ts2_chart.value.equals(nir_soxs_spat_solution_x_res_sd_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_x_res_sd_order_ts_chart"
+
+    if "nir_soxs_spat_solution_xy_diff_median_order_ts_chart" in globals() and ((len(nir_soxs_spat_solution_xy_diff_median_order_ts_chart.value) and not nir_soxs_spat_solution_xy_diff_median_order_ts_chart.value.equals(nir_soxs_spat_solution_xy_diff_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_xy_diff_median_order_scat_chart.value) and not nir_soxs_spat_solution_xy_diff_median_order_scat_chart.value.equals(nir_soxs_spat_solution_xy_diff_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_xy_diff_median_order_ts2_chart.value) and not nir_soxs_spat_solution_xy_diff_median_order_ts2_chart.value.equals(nir_soxs_spat_solution_xy_diff_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_xy_diff_median_order_ts_chart"
+
+    if "nir_soxs_spat_solution_xy_diff_median_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_xy_diff_median_order_extra_chart00.value) and not nir_soxs_spat_solution_xy_diff_median_order_extra_chart00.value.equals(nir_soxs_spat_solution_xy_diff_median_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_xy_diff_median_order_extra_chart01.value) and not nir_soxs_spat_solution_xy_diff_median_order_extra_chart01.value.equals(nir_soxs_spat_solution_xy_diff_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_xy_diff_median_order_extra_chart"
+
+    if "nir_soxs_spat_solution_xy_diff_sd_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_xy_diff_sd_order_extra_chart00.value) and not nir_soxs_spat_solution_xy_diff_sd_order_extra_chart00.value.equals(nir_soxs_spat_solution_xy_diff_sd_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_xy_diff_sd_order_extra_chart01.value) and not nir_soxs_spat_solution_xy_diff_sd_order_extra_chart01.value.equals(nir_soxs_spat_solution_xy_diff_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_xy_diff_sd_order_extra_chart"
+
+    if "nir_soxs_spat_solution_xy_res_median_order_ts_chart" in globals() and ((len(nir_soxs_spat_solution_xy_res_median_order_ts_chart.value) and not nir_soxs_spat_solution_xy_res_median_order_ts_chart.value.equals(nir_soxs_spat_solution_xy_res_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_xy_res_median_order_scat_chart.value) and not nir_soxs_spat_solution_xy_res_median_order_scat_chart.value.equals(nir_soxs_spat_solution_xy_res_median_order_ts_chart_tab)) or (len(nir_soxs_spat_solution_xy_res_median_order_ts2_chart.value) and not nir_soxs_spat_solution_xy_res_median_order_ts2_chart.value.equals(nir_soxs_spat_solution_xy_res_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_xy_res_median_order_ts_chart"
+
+    if "nir_soxs_spat_solution_y_diff_median_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_y_diff_median_order_extra_chart00.value) and not nir_soxs_spat_solution_y_diff_median_order_extra_chart00.value.equals(nir_soxs_spat_solution_y_diff_median_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_y_diff_median_order_extra_chart01.value) and not nir_soxs_spat_solution_y_diff_median_order_extra_chart01.value.equals(nir_soxs_spat_solution_y_diff_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_y_diff_median_order_extra_chart"
+
+    if "nir_soxs_spat_solution_y_diff_sd_order_extra_chart00" in globals() and ((len(nir_soxs_spat_solution_y_diff_sd_order_extra_chart00.value) and not nir_soxs_spat_solution_y_diff_sd_order_extra_chart00.value.equals(nir_soxs_spat_solution_y_diff_sd_order_extra_chart_tab)) or (len(nir_soxs_spat_solution_y_diff_sd_order_extra_chart01.value) and not nir_soxs_spat_solution_y_diff_sd_order_extra_chart01.value.equals(nir_soxs_spat_solution_y_diff_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_spat_solution_y_diff_sd_order_extra_chart"
+
+    if "nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart" in globals() and ((len(nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value) and not nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value.equals(nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value) and not nir_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value.equals(nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value) and not nir_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value.equals(nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_fwhm_pin_median_order_ts_chart"
+
+    if "nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart00.value) and not nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart00.value.equals(nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart01.value) and not nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart01.value.equals(nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_fwhm_pin_median_order_extra_chart"
+
+    if "nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart00.value) and not nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart00.value.equals(nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart01.value) and not nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart01.value.equals(nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_fwhm_pin_sd_order_extra_chart"
+
+    if "nir_soxs_disp_solution_r_pin_median_order_ts_chart" in globals() and ((len(nir_soxs_disp_solution_r_pin_median_order_ts_chart.value) and not nir_soxs_disp_solution_r_pin_median_order_ts_chart.value.equals(nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_r_pin_median_order_scat_chart.value) and not nir_soxs_disp_solution_r_pin_median_order_scat_chart.value.equals(nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_r_pin_median_order_ts2_chart.value) and not nir_soxs_disp_solution_r_pin_median_order_ts2_chart.value.equals(nir_soxs_disp_solution_r_pin_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_r_pin_median_order_ts_chart"
+
+    if "nir_soxs_disp_solution_r_pin_median_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_r_pin_median_order_extra_chart00.value) and not nir_soxs_disp_solution_r_pin_median_order_extra_chart00.value.equals(nir_soxs_disp_solution_r_pin_median_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_r_pin_median_order_extra_chart01.value) and not nir_soxs_disp_solution_r_pin_median_order_extra_chart01.value.equals(nir_soxs_disp_solution_r_pin_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_r_pin_median_order_extra_chart"
+
+    if "nir_soxs_disp_solution_r_pin_sd_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_r_pin_sd_order_extra_chart00.value) and not nir_soxs_disp_solution_r_pin_sd_order_extra_chart00.value.equals(nir_soxs_disp_solution_r_pin_sd_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_r_pin_sd_order_extra_chart01.value) and not nir_soxs_disp_solution_r_pin_sd_order_extra_chart01.value.equals(nir_soxs_disp_solution_r_pin_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_r_pin_sd_order_extra_chart"
+
+    if "nir_soxs_disp_solution_x_diff_median_order_ts_chart" in globals() and ((len(nir_soxs_disp_solution_x_diff_median_order_ts_chart.value) and not nir_soxs_disp_solution_x_diff_median_order_ts_chart.value.equals(nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_median_order_scat_chart.value) and not nir_soxs_disp_solution_x_diff_median_order_scat_chart.value.equals(nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_median_order_ts2_chart.value) and not nir_soxs_disp_solution_x_diff_median_order_ts2_chart.value.equals(nir_soxs_disp_solution_x_diff_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_diff_median_order_ts_chart"
+
+    if "nir_soxs_disp_solution_x_diff_median_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_x_diff_median_order_extra_chart00.value) and not nir_soxs_disp_solution_x_diff_median_order_extra_chart00.value.equals(nir_soxs_disp_solution_x_diff_median_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_median_order_extra_chart01.value) and not nir_soxs_disp_solution_x_diff_median_order_extra_chart01.value.equals(nir_soxs_disp_solution_x_diff_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_diff_median_order_extra_chart"
+
+    if "nir_soxs_disp_solution_x_diff_sd_order_ts_chart" in globals() and ((len(nir_soxs_disp_solution_x_diff_sd_order_ts_chart.value) and not nir_soxs_disp_solution_x_diff_sd_order_ts_chart.value.equals(nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_sd_order_scat_chart.value) and not nir_soxs_disp_solution_x_diff_sd_order_scat_chart.value.equals(nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_sd_order_ts2_chart.value) and not nir_soxs_disp_solution_x_diff_sd_order_ts2_chart.value.equals(nir_soxs_disp_solution_x_diff_sd_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_diff_sd_order_ts_chart"
+
+    if "nir_soxs_disp_solution_x_diff_sd_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_x_diff_sd_order_extra_chart00.value) and not nir_soxs_disp_solution_x_diff_sd_order_extra_chart00.value.equals(nir_soxs_disp_solution_x_diff_sd_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_x_diff_sd_order_extra_chart01.value) and not nir_soxs_disp_solution_x_diff_sd_order_extra_chart01.value.equals(nir_soxs_disp_solution_x_diff_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_diff_sd_order_extra_chart"
+
+    if "nir_soxs_disp_solution_x_res_median_order_ts_chart" in globals() and ((len(nir_soxs_disp_solution_x_res_median_order_ts_chart.value) and not nir_soxs_disp_solution_x_res_median_order_ts_chart.value.equals(nir_soxs_disp_solution_x_res_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_res_median_order_scat_chart.value) and not nir_soxs_disp_solution_x_res_median_order_scat_chart.value.equals(nir_soxs_disp_solution_x_res_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_res_median_order_ts2_chart.value) and not nir_soxs_disp_solution_x_res_median_order_ts2_chart.value.equals(nir_soxs_disp_solution_x_res_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_res_median_order_ts_chart"
+
+    if "nir_soxs_disp_solution_x_res_sd_order_ts_chart" in globals() and ((len(nir_soxs_disp_solution_x_res_sd_order_ts_chart.value) and not nir_soxs_disp_solution_x_res_sd_order_ts_chart.value.equals(nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_res_sd_order_scat_chart.value) and not nir_soxs_disp_solution_x_res_sd_order_scat_chart.value.equals(nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_x_res_sd_order_ts2_chart.value) and not nir_soxs_disp_solution_x_res_sd_order_ts2_chart.value.equals(nir_soxs_disp_solution_x_res_sd_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_x_res_sd_order_ts_chart"
+
+    if "nir_soxs_disp_solution_xy_diff_median_order_ts_chart" in globals() and ((len(nir_soxs_disp_solution_xy_diff_median_order_ts_chart.value) and not nir_soxs_disp_solution_xy_diff_median_order_ts_chart.value.equals(nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_xy_diff_median_order_scat_chart.value) and not nir_soxs_disp_solution_xy_diff_median_order_scat_chart.value.equals(nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_xy_diff_median_order_ts2_chart.value) and not nir_soxs_disp_solution_xy_diff_median_order_ts2_chart.value.equals(nir_soxs_disp_solution_xy_diff_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_xy_diff_median_order_ts_chart"
+
+    if "nir_soxs_disp_solution_xy_diff_median_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_xy_diff_median_order_extra_chart00.value) and not nir_soxs_disp_solution_xy_diff_median_order_extra_chart00.value.equals(nir_soxs_disp_solution_xy_diff_median_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_xy_diff_median_order_extra_chart01.value) and not nir_soxs_disp_solution_xy_diff_median_order_extra_chart01.value.equals(nir_soxs_disp_solution_xy_diff_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_xy_diff_median_order_extra_chart"
+
+    if "nir_soxs_disp_solution_xy_diff_sd_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_xy_diff_sd_order_extra_chart00.value) and not nir_soxs_disp_solution_xy_diff_sd_order_extra_chart00.value.equals(nir_soxs_disp_solution_xy_diff_sd_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_xy_diff_sd_order_extra_chart01.value) and not nir_soxs_disp_solution_xy_diff_sd_order_extra_chart01.value.equals(nir_soxs_disp_solution_xy_diff_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_xy_diff_sd_order_extra_chart"
+
+    if "nir_soxs_disp_solution_xy_res_median_order_ts_chart" in globals() and ((len(nir_soxs_disp_solution_xy_res_median_order_ts_chart.value) and not nir_soxs_disp_solution_xy_res_median_order_ts_chart.value.equals(nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_xy_res_median_order_scat_chart.value) and not nir_soxs_disp_solution_xy_res_median_order_scat_chart.value.equals(nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab)) or (len(nir_soxs_disp_solution_xy_res_median_order_ts2_chart.value) and not nir_soxs_disp_solution_xy_res_median_order_ts2_chart.value.equals(nir_soxs_disp_solution_xy_res_median_order_ts_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_xy_res_median_order_ts_chart"
+
+    if "nir_soxs_disp_solution_y_diff_median_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_y_diff_median_order_extra_chart00.value) and not nir_soxs_disp_solution_y_diff_median_order_extra_chart00.value.equals(nir_soxs_disp_solution_y_diff_median_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_y_diff_median_order_extra_chart01.value) and not nir_soxs_disp_solution_y_diff_median_order_extra_chart01.value.equals(nir_soxs_disp_solution_y_diff_median_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_y_diff_median_order_extra_chart"
+
+    if "nir_soxs_disp_solution_y_diff_sd_order_extra_chart00" in globals() and ((len(nir_soxs_disp_solution_y_diff_sd_order_extra_chart00.value) and not nir_soxs_disp_solution_y_diff_sd_order_extra_chart00.value.equals(nir_soxs_disp_solution_y_diff_sd_order_extra_chart_tab)) or (len(nir_soxs_disp_solution_y_diff_sd_order_extra_chart01.value) and not nir_soxs_disp_solution_y_diff_sd_order_extra_chart01.value.equals(nir_soxs_disp_solution_y_diff_sd_order_extra_chart_tab))):
+        update_uuid = "nir_soxs_disp_solution_y_diff_sd_order_extra_chart"
+
+    if "nir_soxs_nod_std_eff_median_order_ts_chart" in globals() and len(nir_soxs_nod_std_eff_median_order_ts_chart.value) and not nir_soxs_nod_std_eff_median_order_ts_chart.value.equals(nir_soxs_nod_std_eff_median_order_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_eff_median_order_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_eff_median_order_extra_chart00.value) and not nir_soxs_nod_std_eff_median_order_extra_chart00.value.equals(nir_soxs_nod_std_eff_median_order_extra_chart_tab)) or (len(nir_soxs_nod_std_eff_median_order_extra_chart01.value) and not nir_soxs_nod_std_eff_median_order_extra_chart01.value.equals(nir_soxs_nod_std_eff_median_order_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_eff_median_order_extra_chart"
-                    
-    if len(nir_soxs_nod_std_snr_median_order_ts_chart.value) and not nir_soxs_nod_std_snr_median_order_ts_chart.value.equals(nir_soxs_nod_std_snr_median_order_ts_chart_tab):
+
+    if "nir_soxs_nod_std_snr_median_order_ts_chart" in globals() and len(nir_soxs_nod_std_snr_median_order_ts_chart.value) and not nir_soxs_nod_std_snr_median_order_ts_chart.value.equals(nir_soxs_nod_std_snr_median_order_ts_chart_tab):
         update_uuid = "nir_soxs_nod_std_snr_median_order_ts_chart"
-                    
-    if (len(nir_soxs_nod_std_snr_median_order_extra_chart00.value) and not nir_soxs_nod_std_snr_median_order_extra_chart00.value.equals(nir_soxs_nod_std_snr_median_order_extra_chart_tab)) or (len(nir_soxs_nod_std_snr_median_order_extra_chart01.value) and not nir_soxs_nod_std_snr_median_order_extra_chart01.value.equals(nir_soxs_nod_std_snr_median_order_extra_chart_tab)):
-        update_uuid = "nir_soxs_nod_std_snr_median_order_extra_chart"
-                    
-    if len(vis_soxs_nod_std_eff_median_order_ts_chart.value) and not vis_soxs_nod_std_eff_median_order_ts_chart.value.equals(vis_soxs_nod_std_eff_median_order_ts_chart_tab):
+
+    if "vis_soxs_nod_snr_median_order_ts_chart" in globals() and len(vis_soxs_nod_snr_median_order_ts_chart.value) and not vis_soxs_nod_snr_median_order_ts_chart.value.equals(vis_soxs_nod_snr_median_order_ts_chart_tab):
+        update_uuid = "vis_soxs_nod_snr_median_order_ts_chart"
+
+    if "vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart" in globals() and ((len(vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart.value) and not vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart.value.equals(vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_fwhm_pin_median_order_scat_chart.value) and not vis_soxs_spat_solution_fwhm_pin_median_order_scat_chart.value.equals(vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_fwhm_pin_median_order_ts2_chart.value) and not vis_soxs_spat_solution_fwhm_pin_median_order_ts2_chart.value.equals(vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_fwhm_pin_median_order_ts_chart"
+
+    if "vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart00.value) and not vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart00.value.equals(vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart01.value) and not vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart01.value.equals(vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_fwhm_pin_median_order_extra_chart"
+
+    if "vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart00.value) and not vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart00.value.equals(vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart01.value) and not vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart01.value.equals(vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_fwhm_pin_sd_order_extra_chart"
+
+    if "vis_soxs_spat_solution_r_pin_median_order_ts_chart" in globals() and ((len(vis_soxs_spat_solution_r_pin_median_order_ts_chart.value) and not vis_soxs_spat_solution_r_pin_median_order_ts_chart.value.equals(vis_soxs_spat_solution_r_pin_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_r_pin_median_order_scat_chart.value) and not vis_soxs_spat_solution_r_pin_median_order_scat_chart.value.equals(vis_soxs_spat_solution_r_pin_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_r_pin_median_order_ts2_chart.value) and not vis_soxs_spat_solution_r_pin_median_order_ts2_chart.value.equals(vis_soxs_spat_solution_r_pin_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_r_pin_median_order_ts_chart"
+
+    if "vis_soxs_spat_solution_r_pin_median_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_r_pin_median_order_extra_chart00.value) and not vis_soxs_spat_solution_r_pin_median_order_extra_chart00.value.equals(vis_soxs_spat_solution_r_pin_median_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_r_pin_median_order_extra_chart01.value) and not vis_soxs_spat_solution_r_pin_median_order_extra_chart01.value.equals(vis_soxs_spat_solution_r_pin_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_r_pin_median_order_extra_chart"
+
+    if "vis_soxs_spat_solution_r_pin_sd_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_r_pin_sd_order_extra_chart00.value) and not vis_soxs_spat_solution_r_pin_sd_order_extra_chart00.value.equals(vis_soxs_spat_solution_r_pin_sd_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_r_pin_sd_order_extra_chart01.value) and not vis_soxs_spat_solution_r_pin_sd_order_extra_chart01.value.equals(vis_soxs_spat_solution_r_pin_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_r_pin_sd_order_extra_chart"
+
+    if "vis_soxs_spat_solution_x_diff_median_order_ts_chart" in globals() and ((len(vis_soxs_spat_solution_x_diff_median_order_ts_chart.value) and not vis_soxs_spat_solution_x_diff_median_order_ts_chart.value.equals(vis_soxs_spat_solution_x_diff_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_median_order_scat_chart.value) and not vis_soxs_spat_solution_x_diff_median_order_scat_chart.value.equals(vis_soxs_spat_solution_x_diff_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_median_order_ts2_chart.value) and not vis_soxs_spat_solution_x_diff_median_order_ts2_chart.value.equals(vis_soxs_spat_solution_x_diff_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_diff_median_order_ts_chart"
+
+    if "vis_soxs_spat_solution_x_diff_median_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_x_diff_median_order_extra_chart00.value) and not vis_soxs_spat_solution_x_diff_median_order_extra_chart00.value.equals(vis_soxs_spat_solution_x_diff_median_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_median_order_extra_chart01.value) and not vis_soxs_spat_solution_x_diff_median_order_extra_chart01.value.equals(vis_soxs_spat_solution_x_diff_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_diff_median_order_extra_chart"
+
+    if "vis_soxs_spat_solution_x_diff_sd_order_ts_chart" in globals() and ((len(vis_soxs_spat_solution_x_diff_sd_order_ts_chart.value) and not vis_soxs_spat_solution_x_diff_sd_order_ts_chart.value.equals(vis_soxs_spat_solution_x_diff_sd_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_sd_order_scat_chart.value) and not vis_soxs_spat_solution_x_diff_sd_order_scat_chart.value.equals(vis_soxs_spat_solution_x_diff_sd_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_sd_order_ts2_chart.value) and not vis_soxs_spat_solution_x_diff_sd_order_ts2_chart.value.equals(vis_soxs_spat_solution_x_diff_sd_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_diff_sd_order_ts_chart"
+
+    if "vis_soxs_spat_solution_x_diff_sd_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_x_diff_sd_order_extra_chart00.value) and not vis_soxs_spat_solution_x_diff_sd_order_extra_chart00.value.equals(vis_soxs_spat_solution_x_diff_sd_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_x_diff_sd_order_extra_chart01.value) and not vis_soxs_spat_solution_x_diff_sd_order_extra_chart01.value.equals(vis_soxs_spat_solution_x_diff_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_diff_sd_order_extra_chart"
+
+    if "vis_soxs_spat_solution_x_res_median_order_ts_chart" in globals() and ((len(vis_soxs_spat_solution_x_res_median_order_ts_chart.value) and not vis_soxs_spat_solution_x_res_median_order_ts_chart.value.equals(vis_soxs_spat_solution_x_res_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_res_median_order_scat_chart.value) and not vis_soxs_spat_solution_x_res_median_order_scat_chart.value.equals(vis_soxs_spat_solution_x_res_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_res_median_order_ts2_chart.value) and not vis_soxs_spat_solution_x_res_median_order_ts2_chart.value.equals(vis_soxs_spat_solution_x_res_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_res_median_order_ts_chart"
+
+    if "vis_soxs_spat_solution_x_res_sd_order_ts_chart" in globals() and ((len(vis_soxs_spat_solution_x_res_sd_order_ts_chart.value) and not vis_soxs_spat_solution_x_res_sd_order_ts_chart.value.equals(vis_soxs_spat_solution_x_res_sd_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_res_sd_order_scat_chart.value) and not vis_soxs_spat_solution_x_res_sd_order_scat_chart.value.equals(vis_soxs_spat_solution_x_res_sd_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_x_res_sd_order_ts2_chart.value) and not vis_soxs_spat_solution_x_res_sd_order_ts2_chart.value.equals(vis_soxs_spat_solution_x_res_sd_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_x_res_sd_order_ts_chart"
+
+    if "vis_soxs_spat_solution_xy_diff_median_order_ts_chart" in globals() and ((len(vis_soxs_spat_solution_xy_diff_median_order_ts_chart.value) and not vis_soxs_spat_solution_xy_diff_median_order_ts_chart.value.equals(vis_soxs_spat_solution_xy_diff_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_xy_diff_median_order_scat_chart.value) and not vis_soxs_spat_solution_xy_diff_median_order_scat_chart.value.equals(vis_soxs_spat_solution_xy_diff_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_xy_diff_median_order_ts2_chart.value) and not vis_soxs_spat_solution_xy_diff_median_order_ts2_chart.value.equals(vis_soxs_spat_solution_xy_diff_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_xy_diff_median_order_ts_chart"
+
+    if "vis_soxs_spat_solution_xy_diff_median_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_xy_diff_median_order_extra_chart00.value) and not vis_soxs_spat_solution_xy_diff_median_order_extra_chart00.value.equals(vis_soxs_spat_solution_xy_diff_median_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_xy_diff_median_order_extra_chart01.value) and not vis_soxs_spat_solution_xy_diff_median_order_extra_chart01.value.equals(vis_soxs_spat_solution_xy_diff_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_xy_diff_median_order_extra_chart"
+
+    if "vis_soxs_spat_solution_xy_diff_sd_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_xy_diff_sd_order_extra_chart00.value) and not vis_soxs_spat_solution_xy_diff_sd_order_extra_chart00.value.equals(vis_soxs_spat_solution_xy_diff_sd_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_xy_diff_sd_order_extra_chart01.value) and not vis_soxs_spat_solution_xy_diff_sd_order_extra_chart01.value.equals(vis_soxs_spat_solution_xy_diff_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_xy_diff_sd_order_extra_chart"
+
+    if "vis_soxs_spat_solution_xy_res_median_order_ts_chart" in globals() and ((len(vis_soxs_spat_solution_xy_res_median_order_ts_chart.value) and not vis_soxs_spat_solution_xy_res_median_order_ts_chart.value.equals(vis_soxs_spat_solution_xy_res_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_xy_res_median_order_scat_chart.value) and not vis_soxs_spat_solution_xy_res_median_order_scat_chart.value.equals(vis_soxs_spat_solution_xy_res_median_order_ts_chart_tab)) or (len(vis_soxs_spat_solution_xy_res_median_order_ts2_chart.value) and not vis_soxs_spat_solution_xy_res_median_order_ts2_chart.value.equals(vis_soxs_spat_solution_xy_res_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_xy_res_median_order_ts_chart"
+
+    if "vis_soxs_spat_solution_y_diff_median_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_y_diff_median_order_extra_chart00.value) and not vis_soxs_spat_solution_y_diff_median_order_extra_chart00.value.equals(vis_soxs_spat_solution_y_diff_median_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_y_diff_median_order_extra_chart01.value) and not vis_soxs_spat_solution_y_diff_median_order_extra_chart01.value.equals(vis_soxs_spat_solution_y_diff_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_y_diff_median_order_extra_chart"
+
+    if "vis_soxs_spat_solution_y_diff_sd_order_extra_chart00" in globals() and ((len(vis_soxs_spat_solution_y_diff_sd_order_extra_chart00.value) and not vis_soxs_spat_solution_y_diff_sd_order_extra_chart00.value.equals(vis_soxs_spat_solution_y_diff_sd_order_extra_chart_tab)) or (len(vis_soxs_spat_solution_y_diff_sd_order_extra_chart01.value) and not vis_soxs_spat_solution_y_diff_sd_order_extra_chart01.value.equals(vis_soxs_spat_solution_y_diff_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_spat_solution_y_diff_sd_order_extra_chart"
+
+    if "vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart" in globals() and ((len(vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value) and not vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart.value.equals(vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value) and not vis_soxs_disp_solution_fwhm_pin_median_order_scat_chart.value.equals(vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value) and not vis_soxs_disp_solution_fwhm_pin_median_order_ts2_chart.value.equals(vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_fwhm_pin_median_order_ts_chart"
+
+    if "vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart00.value) and not vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart00.value.equals(vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart01.value) and not vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart01.value.equals(vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_fwhm_pin_median_order_extra_chart"
+
+    if "vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart00.value) and not vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart00.value.equals(vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart01.value) and not vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart01.value.equals(vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_fwhm_pin_sd_order_extra_chart"
+
+    if "vis_soxs_disp_solution_r_pin_median_order_ts_chart" in globals() and ((len(vis_soxs_disp_solution_r_pin_median_order_ts_chart.value) and not vis_soxs_disp_solution_r_pin_median_order_ts_chart.value.equals(vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_r_pin_median_order_scat_chart.value) and not vis_soxs_disp_solution_r_pin_median_order_scat_chart.value.equals(vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_r_pin_median_order_ts2_chart.value) and not vis_soxs_disp_solution_r_pin_median_order_ts2_chart.value.equals(vis_soxs_disp_solution_r_pin_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_r_pin_median_order_ts_chart"
+
+    if "vis_soxs_disp_solution_r_pin_median_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_r_pin_median_order_extra_chart00.value) and not vis_soxs_disp_solution_r_pin_median_order_extra_chart00.value.equals(vis_soxs_disp_solution_r_pin_median_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_r_pin_median_order_extra_chart01.value) and not vis_soxs_disp_solution_r_pin_median_order_extra_chart01.value.equals(vis_soxs_disp_solution_r_pin_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_r_pin_median_order_extra_chart"
+
+    if "vis_soxs_disp_solution_r_pin_sd_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_r_pin_sd_order_extra_chart00.value) and not vis_soxs_disp_solution_r_pin_sd_order_extra_chart00.value.equals(vis_soxs_disp_solution_r_pin_sd_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_r_pin_sd_order_extra_chart01.value) and not vis_soxs_disp_solution_r_pin_sd_order_extra_chart01.value.equals(vis_soxs_disp_solution_r_pin_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_r_pin_sd_order_extra_chart"
+
+    if "vis_soxs_disp_solution_x_diff_median_order_ts_chart" in globals() and ((len(vis_soxs_disp_solution_x_diff_median_order_ts_chart.value) and not vis_soxs_disp_solution_x_diff_median_order_ts_chart.value.equals(vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_median_order_scat_chart.value) and not vis_soxs_disp_solution_x_diff_median_order_scat_chart.value.equals(vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_median_order_ts2_chart.value) and not vis_soxs_disp_solution_x_diff_median_order_ts2_chart.value.equals(vis_soxs_disp_solution_x_diff_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_diff_median_order_ts_chart"
+
+    if "vis_soxs_disp_solution_x_diff_median_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_x_diff_median_order_extra_chart00.value) and not vis_soxs_disp_solution_x_diff_median_order_extra_chart00.value.equals(vis_soxs_disp_solution_x_diff_median_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_median_order_extra_chart01.value) and not vis_soxs_disp_solution_x_diff_median_order_extra_chart01.value.equals(vis_soxs_disp_solution_x_diff_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_diff_median_order_extra_chart"
+
+    if "vis_soxs_disp_solution_x_diff_sd_order_ts_chart" in globals() and ((len(vis_soxs_disp_solution_x_diff_sd_order_ts_chart.value) and not vis_soxs_disp_solution_x_diff_sd_order_ts_chart.value.equals(vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_sd_order_scat_chart.value) and not vis_soxs_disp_solution_x_diff_sd_order_scat_chart.value.equals(vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_sd_order_ts2_chart.value) and not vis_soxs_disp_solution_x_diff_sd_order_ts2_chart.value.equals(vis_soxs_disp_solution_x_diff_sd_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_diff_sd_order_ts_chart"
+
+    if "vis_soxs_disp_solution_x_diff_sd_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_x_diff_sd_order_extra_chart00.value) and not vis_soxs_disp_solution_x_diff_sd_order_extra_chart00.value.equals(vis_soxs_disp_solution_x_diff_sd_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_x_diff_sd_order_extra_chart01.value) and not vis_soxs_disp_solution_x_diff_sd_order_extra_chart01.value.equals(vis_soxs_disp_solution_x_diff_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_diff_sd_order_extra_chart"
+
+    if "vis_soxs_disp_solution_x_res_median_order_ts_chart" in globals() and ((len(vis_soxs_disp_solution_x_res_median_order_ts_chart.value) and not vis_soxs_disp_solution_x_res_median_order_ts_chart.value.equals(vis_soxs_disp_solution_x_res_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_res_median_order_scat_chart.value) and not vis_soxs_disp_solution_x_res_median_order_scat_chart.value.equals(vis_soxs_disp_solution_x_res_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_res_median_order_ts2_chart.value) and not vis_soxs_disp_solution_x_res_median_order_ts2_chart.value.equals(vis_soxs_disp_solution_x_res_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_res_median_order_ts_chart"
+
+    if "vis_soxs_disp_solution_x_res_sd_order_ts_chart" in globals() and ((len(vis_soxs_disp_solution_x_res_sd_order_ts_chart.value) and not vis_soxs_disp_solution_x_res_sd_order_ts_chart.value.equals(vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_res_sd_order_scat_chart.value) and not vis_soxs_disp_solution_x_res_sd_order_scat_chart.value.equals(vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_x_res_sd_order_ts2_chart.value) and not vis_soxs_disp_solution_x_res_sd_order_ts2_chart.value.equals(vis_soxs_disp_solution_x_res_sd_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_x_res_sd_order_ts_chart"
+
+    if "vis_soxs_disp_solution_xy_diff_median_order_ts_chart" in globals() and ((len(vis_soxs_disp_solution_xy_diff_median_order_ts_chart.value) and not vis_soxs_disp_solution_xy_diff_median_order_ts_chart.value.equals(vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_xy_diff_median_order_scat_chart.value) and not vis_soxs_disp_solution_xy_diff_median_order_scat_chart.value.equals(vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_xy_diff_median_order_ts2_chart.value) and not vis_soxs_disp_solution_xy_diff_median_order_ts2_chart.value.equals(vis_soxs_disp_solution_xy_diff_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_xy_diff_median_order_ts_chart"
+
+    if "vis_soxs_disp_solution_xy_diff_median_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_xy_diff_median_order_extra_chart00.value) and not vis_soxs_disp_solution_xy_diff_median_order_extra_chart00.value.equals(vis_soxs_disp_solution_xy_diff_median_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_xy_diff_median_order_extra_chart01.value) and not vis_soxs_disp_solution_xy_diff_median_order_extra_chart01.value.equals(vis_soxs_disp_solution_xy_diff_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_xy_diff_median_order_extra_chart"
+
+    if "vis_soxs_disp_solution_xy_diff_sd_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_xy_diff_sd_order_extra_chart00.value) and not vis_soxs_disp_solution_xy_diff_sd_order_extra_chart00.value.equals(vis_soxs_disp_solution_xy_diff_sd_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_xy_diff_sd_order_extra_chart01.value) and not vis_soxs_disp_solution_xy_diff_sd_order_extra_chart01.value.equals(vis_soxs_disp_solution_xy_diff_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_xy_diff_sd_order_extra_chart"
+
+    if "vis_soxs_disp_solution_xy_res_median_order_ts_chart" in globals() and ((len(vis_soxs_disp_solution_xy_res_median_order_ts_chart.value) and not vis_soxs_disp_solution_xy_res_median_order_ts_chart.value.equals(vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_xy_res_median_order_scat_chart.value) and not vis_soxs_disp_solution_xy_res_median_order_scat_chart.value.equals(vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab)) or (len(vis_soxs_disp_solution_xy_res_median_order_ts2_chart.value) and not vis_soxs_disp_solution_xy_res_median_order_ts2_chart.value.equals(vis_soxs_disp_solution_xy_res_median_order_ts_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_xy_res_median_order_ts_chart"
+
+    if "vis_soxs_disp_solution_y_diff_median_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_y_diff_median_order_extra_chart00.value) and not vis_soxs_disp_solution_y_diff_median_order_extra_chart00.value.equals(vis_soxs_disp_solution_y_diff_median_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_y_diff_median_order_extra_chart01.value) and not vis_soxs_disp_solution_y_diff_median_order_extra_chart01.value.equals(vis_soxs_disp_solution_y_diff_median_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_y_diff_median_order_extra_chart"
+
+    if "vis_soxs_disp_solution_y_diff_sd_order_extra_chart00" in globals() and ((len(vis_soxs_disp_solution_y_diff_sd_order_extra_chart00.value) and not vis_soxs_disp_solution_y_diff_sd_order_extra_chart00.value.equals(vis_soxs_disp_solution_y_diff_sd_order_extra_chart_tab)) or (len(vis_soxs_disp_solution_y_diff_sd_order_extra_chart01.value) and not vis_soxs_disp_solution_y_diff_sd_order_extra_chart01.value.equals(vis_soxs_disp_solution_y_diff_sd_order_extra_chart_tab))):
+        update_uuid = "vis_soxs_disp_solution_y_diff_sd_order_extra_chart"
+
+    if "vis_soxs_nod_std_eff_median_order_ts_chart" in globals() and len(vis_soxs_nod_std_eff_median_order_ts_chart.value) and not vis_soxs_nod_std_eff_median_order_ts_chart.value.equals(vis_soxs_nod_std_eff_median_order_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_eff_median_order_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_eff_median_order_extra_chart00.value) and not vis_soxs_nod_std_eff_median_order_extra_chart00.value.equals(vis_soxs_nod_std_eff_median_order_extra_chart_tab)) or (len(vis_soxs_nod_std_eff_median_order_extra_chart01.value) and not vis_soxs_nod_std_eff_median_order_extra_chart01.value.equals(vis_soxs_nod_std_eff_median_order_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_eff_median_order_extra_chart"
-                    
-    if len(vis_soxs_nod_std_snr_median_order_ts_chart.value) and not vis_soxs_nod_std_snr_median_order_ts_chart.value.equals(vis_soxs_nod_std_snr_median_order_ts_chart_tab):
+
+    if "vis_soxs_nod_std_snr_median_order_ts_chart" in globals() and len(vis_soxs_nod_std_snr_median_order_ts_chart.value) and not vis_soxs_nod_std_snr_median_order_ts_chart.value.equals(vis_soxs_nod_std_snr_median_order_ts_chart_tab):
         update_uuid = "vis_soxs_nod_std_snr_median_order_ts_chart"
-                    
-    if (len(vis_soxs_nod_std_snr_median_order_extra_chart00.value) and not vis_soxs_nod_std_snr_median_order_extra_chart00.value.equals(vis_soxs_nod_std_snr_median_order_extra_chart_tab)) or (len(vis_soxs_nod_std_snr_median_order_extra_chart01.value) and not vis_soxs_nod_std_snr_median_order_extra_chart01.value.equals(vis_soxs_nod_std_snr_median_order_extra_chart_tab)):
-        update_uuid = "vis_soxs_nod_std_snr_median_order_extra_chart"
-                    
-    globals()["qc_registry"] = globals()["qc_registry"].with_columns(
-        pl.when(pl.col("uuid") == update_uuid)
-        .then(random.randint(1, 100000))
-        .otherwise(pl.col("update"))
-        .alias("update")
-    )
+
+    timeDiff = (datetime.now(timezone.utc) - refreshTime).total_seconds()
+
+    reload = False
+    if update_uuid or timeDiff < 300:
+        # print(timeDiff)
+        globals()["qc_registry"] = globals()["qc_registry"].with_columns(
+            pl.when(pl.col("uuid") == update_uuid)
+            .then(random.randint(1, 100000))
+            .otherwise(pl.col("update"))
+            .alias("update")
+        )
+        reload = True
 
     mo.hstack(
-        [build_arm_tabs(qc_registry)],
+        [build_arm_tabs(qc_registry, reload=reload)],
         justify="center",
+        align="stretch",
+        widths=[1],
     )
-
     return
 
 

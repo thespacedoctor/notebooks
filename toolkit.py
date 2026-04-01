@@ -71,7 +71,7 @@ def create_charts(
     upper_bound = first_row["qc_value_max"]
     groupTest = first_row["group"]
     if groupTest == "":
-        scheme = "set1"
+        scheme = "pastel1"
     else:
         scheme = "tableau20"
 
@@ -118,7 +118,8 @@ def create_charts(
 
     # REVERSE THE DICTIONARY TO CHECK IF THE QC NAME IS AN ANTI-QC
     opposites2 = {v: k for k, v in opposites.items()}
-    if not xaxis and qcName in opposites.values() and opposites2[qcName] in recipeDF:
+
+    if not xaxis and (qcName in opposites.values() and opposites2[qcName] in recipeDF):
         return None, None, None, None
 
     if xaxis:
@@ -132,10 +133,12 @@ def create_charts(
         "binning",
         "rospeed",
         "slit",
+        "gain",
         "nir temp k",
         "vis temp c",
         "cp temp c",
         "absrot",
+        "recipe_order",
         # "afc1 pos1",
         # "afc1 pos2",
         # "afc2 pos1",
@@ -154,6 +157,7 @@ def create_charts(
                 "binning",
                 "rospeed",
                 "vis temp c",
+                "gain",
                 # "afc1 pos1",
                 # "afc1 pos2",
             )
@@ -326,6 +330,8 @@ def create_charts(
                     )
                 )
 
+        if not std_anti:
+            std_anti = median_anti / 50.0
         if median_anti - 5 * std_anti < minn_anti - 0.5 * std_anti:
             xmin = minn_anti - 0.5 * std_anti
         else:
@@ -375,7 +381,6 @@ def create_charts(
                     f"{antiQcName}:Q",
                     axis=alt.Axis(
                         title=f"{label}{unit}",
-                        format="d",
                         titleFontSize=16,
                         labelFontSize=14,
                         titlePadding=15,
@@ -394,14 +399,14 @@ def create_charts(
                 stroke=alt.Stroke("group:N", scale=alt.Scale(scheme=scheme)),
                 shape=alt.Shape("product status:N").scale(domain=["pass", "fail"], range=["circle", "square"]),
                 opacity=alt.condition(
-                    selection1a & selection1b & selection1c,
+                    selection1a & selection1b,
                     alt.value(0.75),
                     alt.value(0.05),
                 ),
                 fillOpacity=alt.Fill("product status:N").legend(None).scale(domain=["pass", "fail"], range=[0.75, 0.1]),
                 tooltip=["group", "mjd-obs", "product"],
             )
-            .add_params(selection1a, selection1b, selection1c, panzoom1)
+            .add_params(selection1a, selection1b, panzoom1)
             .properties(width="container")
         )
 
@@ -449,14 +454,14 @@ def create_charts(
                 stroke=alt.Stroke("group:N", scale=alt.Scale(scheme=scheme)),
                 shape=alt.Shape("product status:N").scale(domain=["pass", "fail"], range=["circle", "square"]),
                 opacity=alt.condition(
-                    selection2a & selection2b & selection2c,
+                    selection2a & selection2b,
                     alt.value(0.75),
                     alt.value(0.05),
                 ),
                 fillOpacity=alt.Fill("product status:N").legend(None).scale(domain=["pass", "fail"], range=[0.75, 0.1]),
                 tooltip=["group", "mjd-obs", "product"],
             )
-            .add_params(selection2a, selection2b, selection2c, panzoom2)
+            .add_params(selection2a, selection2b, panzoom2)
             .properties(width="container")
         )
 
@@ -506,6 +511,9 @@ def create_charts(
     if not xaxis:
         xaxis = "mjd-obs"
         label = xaxis.upper()
+        formatt = "d"
+    else:
+        formatt = "f"
 
     _, median_anti, std_anti, minn_anti, maxx_anti = get_qc_stats(df, column=xaxis)
 
@@ -517,7 +525,7 @@ def create_charts(
                 f"{xaxis}:Q",
                 axis=alt.Axis(
                     title=label,
-                    format="d",
+                    format=formatt,
                     titleFontSize=16,
                     labelFontSize=14,
                     titlePadding=15,
@@ -546,36 +554,37 @@ def create_charts(
                 range=["circle", "square"],
             ),
             opacity=alt.condition(
-                selection3a & selection3b & selection3c,
+                selection3a & selection3b,
                 alt.value(1),
                 alt.value(0.05),
             ),
             fillOpacity=alt.Fill("product status:N").legend(None).scale(domain=["pass", "fail"], range=[0.75, 0.1]),
             tooltip=["group", "mjd-obs", "product"],
         )
-        .add_params(selection3a, selection3b, selection3c, panzoom3)
+        .add_params(selection3a, selection3b, panzoom3)
         .properties(width="container")
     )
 
     if bounds:
         timeseries_chart = alt.layer(
-            band + line_lower + line_upper + timeseries_chart,
+            band,
+            line_lower,
+            line_upper,
+            timeseries_chart,
             data=df,
         )
 
     if scatter_chart is None:
         return (
-            mo.ui.altair_chart(timeseries_chart),
+            mo.ui.altair_chart(timeseries_chart, chart_selection=False, legend_selection=False),
             None,
             None,
             None,
         )
 
     return (
-        mo.ui.altair_chart(timeseries_chart),
-        mo.ui.altair_chart(scatter_chart),
-        mo.ui.altair_chart(
-            timeseries_chart2,
-        ),
+        mo.ui.altair_chart(timeseries_chart, chart_selection=False, legend_selection=False),
+        mo.ui.altair_chart(scatter_chart, chart_selection=False, legend_selection=False),
+        mo.ui.altair_chart(timeseries_chart2, chart_selection=False, legend_selection=False),
         antiQc,
     )
